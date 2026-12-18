@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 
 from pymongo import AsyncMongoClient
 
+from . import tenancy
 from .config import settings
 
 _client: AsyncMongoClient | None = None
@@ -18,12 +19,26 @@ def now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+async def _next(key: str) -> int:
+    doc = await get_db().counters.find_one_and_update({"_id": key}, {"$inc": {"n": 1}}, upsert=True, return_document=True)
+    return doc["n"]
+
+
 async def new_id(prefix: str) -> str:
-    """Short readable ids (c1, i3, ...) so a small LLM can't garble them like ObjectIds."""
-    doc = await get_db().counters.find_one_and_update(
-        {"_id": prefix}, {"$inc": {"n": 1}}, upsert=True, return_document=True
-    )
-    return f"{prefix}{doc['n']}"
+    """Tenant-owned doc id: "<tenant>-<prefix><n>", e.g. t1-c4. The counter is per tenant, so refs ("c4") restart per tenant
+    while the id stays globally unique. The short ref (ref_of) is what the small LLM sees, since it garbles ObjectIds."""
+    tid = tenancy.require_tenant()
+    return f"{tid}-{prefix}{await _next(f'{tid}:{prefix}')}"
+
+
+async def new_global_id(prefix: str) -> str:
+    """Id for global (non tenant-owned) docs: tenants (t1), users (u1)."""
+    return f"{prefix}{await _next(prefix)}"
+
+
+def ref_of(doc_id: str) -> str:
+    """"t1-c4" -> "c4". Legacy un-prefixed ids ("c4") are their own ref."""
+    return doc_id.split("-", 1)[-1]
 
 
 def ser(doc: dict | None) -> dict | None:
@@ -32,6 +47,8 @@ def ser(doc: dict | None) -> dict | None:
         return None
     out = {}
     for k, v in doc.items():
+        if k == "tenant_id":
+            continue  # internal; clients never need it and must not be able to depend on it
         if k == "_id":
             out["id"] = v
         elif isinstance(v, datetime):

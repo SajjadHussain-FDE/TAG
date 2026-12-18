@@ -1,17 +1,19 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
+from . import admin, auth, operators, sso
 from .api import router
 from .repo import ensure_indexes
-from .seed import seed
+from .tenancy import NoTenantContext
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await ensure_indexes()
-    await seed()
+    operators.check_config()  # an enabled-but-misconfigured platform dashboard refuses to start
+    await ensure_indexes()  # no auto-seed: data belongs to a tenant (see scripts/)
     yield
 
 
@@ -22,7 +24,16 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(auth.router)
+app.include_router(sso.router)
+app.include_router(operators.router)  # answers 404 unless PLATFORM_ENABLED
+app.include_router(admin.router)
 app.include_router(router)
+
+
+@app.exception_handler(NoTenantContext)
+async def _no_tenant(request: Request, exc: NoTenantContext):
+    return JSONResponse({"detail": "Not authenticated"}, status_code=401)  # fail closed, never a 500 with details
 
 
 @app.get("/health")

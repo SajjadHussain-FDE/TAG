@@ -10,6 +10,7 @@ def _slot(days: int, hour: int) -> str:
 
 
 async def seed() -> None:
+    """Demo data for the CURRENT tenant (call inside repo.tenant_context)."""
     if await repo.count("candidates") > 0:
         return
 
