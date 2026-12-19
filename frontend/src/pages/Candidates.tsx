@@ -1,14 +1,16 @@
-import { useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Plus, X } from 'lucide-react'
 import { AddCandidateDialog } from '@/components/AddCandidateDialog'
+import { Pager } from '@/components/Pager'
 import { StatusBadge } from '@/components/StatusBadge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { api, fmtWhen, STATUSES } from '@/lib/api'
+import { api, fmtWhen, PAGE_SIZE, STATUSES } from '@/lib/api'
 
 const ALL = 'all'
 
@@ -16,29 +18,32 @@ export default function Candidates() {
   const nav = useNavigate()
   const [adding, setAdding] = useState(false)
   const [params, setParams] = useSearchParams()
-  const { data, isLoading, error } = useQuery({ queryKey: ['candidates'], queryFn: api.candidates })
-
-  // Filters live in the URL so they survive opening a candidate and pressing Back.
+  // Filters, search and page live in the URL so they survive opening a candidate and pressing Back. The server does the filtering/paging.
   const status = params.get('status') ?? ALL
   const role = params.get('role') ?? ALL
-  const setFilter = (key: 'status' | 'role', value: string | null) =>
+  const q = params.get('q') ?? ''
+  const skip = Number(params.get('skip') ?? 0) || 0
+  const setParam = (key: string, value: string | null) =>
     setParams(
       (p) => {
         const next = new URLSearchParams(p)
         if (!value || value === ALL) next.delete(key)
         else next.set(key, value)
+        if (key !== 'skip') next.delete('skip') // a new filter starts from page 1
         return next
       },
       { replace: true },
     )
 
-  // Role options come from the unfiltered list, so choosing a status never hides roles.
-  const roles = useMemo(() => [...new Set(data?.map((c) => c.role))].sort(), [data])
-  const rows = useMemo(
-    () => data?.filter((c) => (status === ALL || c.status === status) && (role === ALL || c.role === role)),
-    [data, status, role],
-  )
-  const filtered = status !== ALL || role !== ALL
+  const { data, isLoading, error } = useQuery({
+    queryKey: ['candidates', { status, role, q, skip }],
+    queryFn: () => api.candidates({ status: status === ALL ? undefined : status, role: role === ALL ? undefined : role, q, limit: PAGE_SIZE, skip }),
+    placeholderData: keepPreviousData,
+  })
+  // Role options cover the whole company (not just this page), and refresh when a candidate is added.
+  const roles = useQuery({ queryKey: ['candidates', 'roles'], queryFn: api.candidateRoles }).data ?? []
+  const rows = data?.items
+  const filtered = status !== ALL || role !== ALL || q !== ''
 
   return (
     <div className="mx-auto max-w-6xl">
@@ -48,7 +53,7 @@ export default function Candidates() {
       </div>
 
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <Select value={status} onValueChange={(v) => setFilter('status', v)}>
+        <Select value={status} onValueChange={(v) => setParam('status', v)}>
           <SelectTrigger className="w-44 capitalize" aria-label="Filter by status">
             <SelectValue>{status === ALL ? 'All statuses' : status}</SelectValue>
           </SelectTrigger>
@@ -57,7 +62,7 @@ export default function Candidates() {
             {STATUSES.map((s) => <SelectItem key={s} value={s} className="capitalize">{s}</SelectItem>)}
           </SelectContent>
         </Select>
-        <Select value={role} onValueChange={(v) => setFilter('role', v)}>
+        <Select value={role} onValueChange={(v) => setParam('role', v)}>
           <SelectTrigger className="w-52" aria-label="Filter by role">
             <SelectValue>{role === ALL ? 'All roles' : role}</SelectValue>
           </SelectTrigger>
@@ -66,14 +71,11 @@ export default function Candidates() {
             {roles.map((r) => <SelectItem key={r} value={r}>{r}</SelectItem>)}
           </SelectContent>
         </Select>
+        <Input className="w-56" placeholder="Search name…" aria-label="Search candidates" value={q} onChange={(e) => setParam('q', e.target.value)} />
         {filtered && (
           <Button variant="ghost" size="sm" onClick={() => setParams({}, { replace: true })}><X /> Clear</Button>
         )}
-        {data && (
-          <span className="ml-auto text-sm text-muted-foreground">
-            {rows?.length} of {data.length} candidates
-          </span>
-        )}
+        {data && <span className="ml-auto text-sm text-muted-foreground">{data.total} candidate{data.total === 1 ? '' : 's'}</span>}
       </div>
 
       <Card className="p-0">
@@ -102,6 +104,7 @@ export default function Candidates() {
             ))}
           </TableBody>
         </Table>
+        {data && <Pager total={data.total} skip={skip} limit={PAGE_SIZE} onSkip={(s) => setParam('skip', s ? String(s) : null)} />}
       </Card>
       <AddCandidateDialog open={adding} onOpenChange={setAdding} />
     </div>

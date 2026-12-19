@@ -29,7 +29,7 @@ def _llm():
 
 async def agent_node(state: MessagesState):
     rows = await repo.find("candidates", limit=200)
-    roster = "\n".join(f"{c['_id']}: {c['name']} - {c['role']} [{c['status']}]" for c in rows)
+    roster = "\n".join(f"{c['ref']}: {c['name']} - {c['role']} [{c['status']}]" for c in rows)
     reply = await _llm().ainvoke([SystemMessage(build_system(roster))] + state["messages"])
     return {"messages": [reply]}
 

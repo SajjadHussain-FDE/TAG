@@ -10,7 +10,8 @@ from datetime import datetime
 from langchain_core.tools import tool
 
 from .. import repo
-from ..db import new_id, now, ser
+from ..activity import log_activity
+from ..db import new_id, now
 from ..models import STATUSES
 
 
@@ -19,19 +20,16 @@ from ..models import STATUSES
 async def find_candidate(ref: str) -> dict | None:
     """Resolve a candidate by id ("c1") or by (partial) name."""
     ref = (ref or "").strip()
-    c = await repo.get("candidates", ref)
-    if c:
-        return c
     if not ref:
         return None
+    c = await repo.find_one("candidates", {"ref": ref})  # the agent only ever knows the short per-tenant ref
+    if c:
+        return c
     matches = await repo.find("candidates", {"name": {"$regex": re.escape(ref), "$options": "i"}}, limit=5)
     return matches[0] if len(matches) == 1 else None
 
 
-async def _log(candidate_id: str, text: str) -> None:
-    await repo.insert(
-        "activities", {"_id": await new_id("a"), "candidate_id": candidate_id, "text": text, "created_at": now()}
-    )
+_log = log_activity
 
 
 async def _message(candidate_id: str, direction: str, to_addr: str, subject: str, body: str) -> None:
@@ -79,7 +77,7 @@ def _nf(ref: str) -> str:
 async def list_candidates() -> str:
     """List all candidates with id, name, role, status."""
     rows = await repo.find("candidates", limit=200)
-    return "\n".join(f"{c['_id']}: {c['name']} - {c['role']} [{c['status']}]" for c in rows) or "none"
+    return "\n".join(f"{c['ref']}: {c['name']} - {c['role']} [{c['status']}]" for c in rows) or "none"
 
 
 @tool
@@ -94,7 +92,7 @@ async def get_candidate(candidate: str) -> str:
     ivs = await repo.find("interviews", q, limit=50)
     ob = await repo.find("onboarding", q, limit=50)
     msgs = await repo.find("messages", q, ("created_at", -1), 5)
-    lines = [f"{c['_id']}: {c['name']} <{c['email']}> - {c['role']} [{c['status']}]"]
+    lines = [f"{c['ref']}: {c['name']} <{c['email']}> - {c['role']} [{c['status']}]"]
     lines.append("Documents: " + (", ".join(f"{d['name']}={'received' if d['received'] else 'MISSING'}" for d in docs) or "none"))
     lines.append("Interviews: " + (", ".join(f"{i['starts_at']} ({i['status']})" for i in ivs) or "none"))
     lines.append("Onboarding: " + (", ".join(f"{o['title']}={'done' if o['done'] else 'todo'}" for o in ob) or "none"))
