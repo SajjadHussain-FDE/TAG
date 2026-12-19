@@ -1,26 +1,61 @@
-"""All collection access goes through here, so tenant scoping has exactly one seam: scope().
+"""All collection access goes through here, so tenant isolation lives in exactly one place: scope().
 
-Nothing outside db.py / repo.py should call get_db().<collection> directly.
+Rules (enforced here, covered by tests/test_repo_scope.py):
+- Tenant-owned collections are always filtered/stamped with the current tenant; no tenant in context -> NoTenantContext.
+- GLOBAL collections (users, tenants, operators, platform_audit) are not tenant-owned.
+- Only `platform()` (scripts, login lookup) bypasses scoping, and inserts there must name their tenant_id explicitly.
+Nothing outside db.py / repo.py / scripts should call get_db().<collection> directly.
 """
-from .db import get_db
+import contextlib
+
+from . import tenancy
+from .db import get_db, ref_of
+
+GLOBAL = {"users", "tenants", "operators", "platform_audit"}  # operators = platform staff, never tenant users
 
 
-def scope() -> dict:
-    # shortcut: single-tenant, no filter. Return {"tenant_id": <current tenant>} here when tenancy lands;
-    # it is merged into every query and every insert below.
-    return {}
+@contextlib.contextmanager
+def tenant_context(tenant_id: str, actor: str | None = None):
+    """Run a block (request, background job) as `tenant_id`. The tenant must come from a verified membership, never the client."""
+    t, a = tenancy.current_tenant.set(tenant_id), tenancy.current_actor.set(actor)
+    try:
+        yield
+    finally:
+        tenancy.current_tenant.reset(t)
+        tenancy.current_actor.reset(a)
 
 
-def _q(q: dict | None) -> dict:
-    return {**(q or {}), **scope()}
+@contextlib.contextmanager
+def platform():
+    """Unscoped access for platform tooling (scripts/) and pre-auth lookups. Never use from request handlers on tenant data."""
+    p = tenancy.platform_mode.set(True)
+    try:
+        yield
+    finally:
+        tenancy.platform_mode.reset(p)
 
 
-async def find(coll: str, q: dict | None = None, sort=("_id", 1), limit: int | None = None) -> list[dict]:
-    return await get_db()[coll].find(_q(q)).sort(*sort).to_list(limit)
+def scope(coll: str) -> dict:
+    if coll in GLOBAL:
+        return {}
+    tenant = tenancy.current_tenant.get()
+    if tenant:  # an explicit tenant ALWAYS wins, even inside platform(): platform() only means "no tenant required"
+        return {"tenant_id": tenant}
+    if tenancy.platform_mode.get():
+        return {}
+    raise tenancy.NoTenantContext("no tenant in context")
+
+
+def _q(coll: str, q: dict | None) -> dict:
+    return {**(q or {}), **scope(coll)}  # scope last: a caller-supplied tenant_id can never win
+
+
+async def find(coll: str, q: dict | None = None, sort=("_id", 1), limit: int | None = None, skip: int = 0) -> list[dict]:
+    return await get_db()[coll].find(_q(coll, q)).sort(*sort).skip(skip).to_list(limit)
 
 
 async def find_one(coll: str, q: dict, sort: tuple | None = None) -> dict | None:
-    return await get_db()[coll].find_one(_q(q), sort=[sort] if sort else None)
+    return await get_db()[coll].find_one(_q(coll, q), sort=[sort] if sort else None)
 
 
 async def get(coll: str, id: str | None) -> dict | None:
@@ -28,34 +63,65 @@ async def get(coll: str, id: str | None) -> dict | None:
 
 
 async def count(coll: str, q: dict | None = None) -> int:
-    return await get_db()[coll].count_documents(_q(q))
+    return await get_db()[coll].count_documents(_q(coll, q))
 
 
 async def insert(coll: str, doc: dict) -> None:
-    await get_db()[coll].insert_one({**doc, **scope()})
+    s = scope(coll)
+    if coll not in GLOBAL and not s and not doc.get("tenant_id"):
+        raise tenancy.NoTenantContext(f"platform insert into {coll} must name tenant_id")
+    doc = {**doc, **s}
+    if coll == "candidates":
+        doc.setdefault("ref", ref_of(doc["_id"]))  # short per-tenant id the agent uses
+    await get_db()[coll].insert_one(doc)
 
 
 async def update(coll: str, q: dict, fields: dict) -> int:
     """$set `fields` on the first match; returns the number of matched docs (0 = not found)."""
-    return (await get_db()[coll].update_one(_q(q), {"$set": fields})).matched_count
+    return (await get_db()[coll].update_one(_q(coll, q), {"$set": fields})).matched_count
 
 
 async def find_one_and_update(coll: str, q: dict, fields: dict) -> dict | None:
-    return await get_db()[coll].find_one_and_update(_q(q), {"$set": fields})
+    return await get_db()[coll].find_one_and_update(_q(coll, q), {"$set": fields})
 
 
-# Prefix each with tenant_id when tenancy lands.
+async def distinct(coll: str, field: str, q: dict | None = None) -> list:
+    return sorted(await get_db()[coll].distinct(field, _q(coll, q)))
+
+
+async def delete(coll: str, q: dict) -> int:
+    return (await get_db()[coll].delete_one(_q(coll, q))).deleted_count
+
+
+# (collection, keys, options). Tenant-owned ones lead with tenant_id.
+# Partial filters keep unmigrated legacy docs (no tenant_id/ref yet) from tripping the unique indexes.
 INDEXES = [
-    ("candidates", [("status", 1)]),
-    ("documents", [("candidate_id", 1)]),
-    ("interviews", [("candidate_id", 1), ("starts_at", 1)]),
-    ("interviews", [("status", 1), ("starts_at", 1)]),
-    ("onboarding", [("candidate_id", 1)]),
-    ("messages", [("candidate_id", 1), ("created_at", 1)]),
-    ("activities", [("candidate_id", 1), ("created_at", -1)]),
+    ("candidates", [("tenant_id", 1), ("status", 1)], {}),
+    ("candidates", [("tenant_id", 1), ("ref", 1)], {"unique": True, "partialFilterExpression": {"ref": {"$exists": True}}}),
+    ("candidates", [("tenant_id", 1), ("created_at", 1)], {}),
+    ("hiring_managers", [("tenant_id", 1), ("email", 1)], {}),
+    ("documents", [("tenant_id", 1), ("candidate_id", 1)], {}),
+    ("interviews", [("tenant_id", 1), ("candidate_id", 1), ("starts_at", 1)], {}),
+    ("interviews", [("tenant_id", 1), ("status", 1), ("starts_at", 1)], {}),
+    ("onboarding", [("tenant_id", 1), ("candidate_id", 1)], {}),
+    ("messages", [("tenant_id", 1), ("candidate_id", 1), ("created_at", 1)], {}),
+    ("messages", [("tenant_id", 1), ("created_at", 1)], {}),
+    ("activities", [("tenant_id", 1), ("candidate_id", 1), ("created_at", -1)], {}),
+    ("activities", [("tenant_id", 1), ("actor_id", 1), ("created_at", -1)], {}),
+    ("users", [("email", 1)], {"unique": True}),
+    ("operators", [("email", 1)], {"unique": True}),
+    ("operators", [("enroll_token_hash", 1)], {}),
+    ("platform_audit", [("at", -1)], {}),
+    # one Google/Microsoft identity can belong to only one user (field is optional: password-only users don't have it)
+    ("users", [("identities.provider", 1), ("identities.sub", 1), ("identities.tid", 1)],
+     {"unique": True, "partialFilterExpression": {"identities.provider": {"$exists": True}}}),
+    ("memberships", [("tenant_id", 1), ("user_id", 1)], {"unique": True}),
+    ("memberships", [("user_id", 1)], {}),
+    ("memberships", [("invite_token_hash", 1)], {"unique": True, "partialFilterExpression": {"invite_token_hash": {"$type": "string"}}}),
+    ("audit_log", [("tenant_id", 1), ("at", -1)], {}),
 ]
 
 
 async def ensure_indexes() -> None:
-    for coll, keys in INDEXES:
-        await get_db()[coll].create_index(keys)
+    for coll, keys, opts in INDEXES:
+        await get_db()[coll].create_index(keys, **opts)
