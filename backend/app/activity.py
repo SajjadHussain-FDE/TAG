@@ -3,10 +3,12 @@ from . import repo, tenancy
 from .db import new_id, now
 
 
-async def log_activity(candidate_id: str, text: str) -> None:
+async def log_activity(candidate_id: str, text: str, kind: str = "note", meta: dict | None = None) -> None:
+    """kind: stage | feedback | assign | interview | task | note. `meta` carries machine-readable detail (e.g. {from, to})."""
     await repo.insert(
         "activities",
-        {"_id": await new_id("a"), "candidate_id": candidate_id, "text": text, "actor_id": tenancy.current_actor.get(), "created_at": now()},
+        {"_id": await new_id("a"), "candidate_id": candidate_id, "text": text, "type": kind, "meta": meta or {},
+         "actor_id": tenancy.current_actor.get(), "created_at": now()},
     )
 
 

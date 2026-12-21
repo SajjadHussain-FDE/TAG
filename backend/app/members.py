@@ -7,7 +7,7 @@ from datetime import timedelta
 from . import repo
 from .db import new_global_id, new_id, now
 
-ROLES = ("tenant_admin", "recruiter")
+ROLES = ("tenant_admin", "manager", "recruiter")
 INVITE_DAYS = 7
 
 

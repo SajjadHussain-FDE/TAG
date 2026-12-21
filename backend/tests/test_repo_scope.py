@@ -95,3 +95,15 @@ async def test_global_collections_need_no_tenant():
 async def test_indexes_build_on_fresh_db():
     await repo.ensure_indexes()
     await repo.ensure_indexes()  # idempotent
+
+
+async def test_aggregate_and_update_many_are_tenant_scoped(ab):
+    a, b = ab
+    with repo.tenant_context(a):
+        assert await repo.aggregate("candidates", [{"$group": {"_id": "$status", "n": {"$sum": 1}}}]) == [{"_id": "applied", "n": 1}]  # only A's row
+        assert await repo.update_many("candidates", {}, {"status": "x"}) == 1  # B's row is not matched
+    with repo.tenant_context(b):
+        assert (await repo.find("candidates"))[0]["status"] == "applied"
+    for call in (repo.aggregate("candidates", []), repo.update_many("candidates", {}, {"status": "x"})):
+        with pytest.raises(tenancy.NoTenantContext):
+            await call

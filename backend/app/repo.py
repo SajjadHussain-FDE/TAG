@@ -8,6 +8,10 @@ Nothing outside db.py / repo.py / scripts should call get_db().<collection> dire
 """
 import contextlib
 
+from bson import ObjectId
+from bson.errors import InvalidId
+from gridfs.asynchronous import AsyncGridFSBucket
+
 from . import tenancy
 from .db import get_db, ref_of
 
@@ -15,14 +19,16 @@ GLOBAL = {"users", "tenants", "operators", "platform_audit"}  # operators = plat
 
 
 @contextlib.contextmanager
-def tenant_context(tenant_id: str, actor: str | None = None):
-    """Run a block (request, background job) as `tenant_id`. The tenant must come from a verified membership, never the client."""
-    t, a = tenancy.current_tenant.set(tenant_id), tenancy.current_actor.set(actor)
+def tenant_context(tenant_id: str, actor: str | None = None, member: tuple[str, str] | None = None):
+    """Run a block (request, background job) as `tenant_id`. The tenant must come from a verified membership, never the client.
+    `member` = (membership_id, role) of the caller; access.py needs it to scope what they may see (fails closed without it)."""
+    t, a, m = tenancy.current_tenant.set(tenant_id), tenancy.current_actor.set(actor), tenancy.current_member.set(member)
     try:
         yield
     finally:
         tenancy.current_tenant.reset(t)
         tenancy.current_actor.reset(a)
+        tenancy.current_member.reset(m)
 
 
 @contextlib.contextmanager
@@ -81,6 +87,16 @@ async def update(coll: str, q: dict, fields: dict) -> int:
     return (await get_db()[coll].update_one(_q(coll, q), {"$set": fields})).matched_count
 
 
+async def update_many(coll: str, q: dict, fields: dict) -> int:
+    return (await get_db()[coll].update_many(_q(coll, q), {"$set": fields})).matched_count
+
+
+async def aggregate(coll: str, pipeline: list[dict]) -> list[dict]:
+    """The tenant $match is always the first stage, so a pipeline can never read another tenant's rows."""
+    cur = await get_db()[coll].aggregate([{"$match": scope(coll)}, *pipeline])
+    return await cur.to_list(None)
+
+
 async def find_one_and_update(coll: str, q: dict, fields: dict) -> dict | None:
     return await get_db()[coll].find_one_and_update(_q(coll, q), {"$set": fields})
 
@@ -91,6 +107,36 @@ async def distinct(coll: str, field: str, q: dict | None = None) -> list:
 
 async def delete(coll: str, q: dict) -> int:
     return (await get_db()[coll].delete_one(_q(coll, q))).deleted_count
+
+
+# ---------- files (GridFS). The tenant is stamped into each file's metadata and re-checked on every read/delete ----------
+
+def _file_oid(file_id: str | None) -> ObjectId | None:
+    try:
+        return ObjectId(file_id)
+    except (InvalidId, TypeError):
+        return None
+
+
+async def put_file(name: str, content_type: str, data: bytes, kind: str, entity_id: str) -> str:
+    meta = {"tenant_id": tenancy.require_tenant(), "content_type": content_type, "kind": kind, "entity_id": entity_id}
+    return str(await AsyncGridFSBucket(get_db()).upload_from_stream(name, data, metadata=meta))
+
+
+async def read_file(file_id: str | None) -> tuple[bytes, dict] | None:
+    """(bytes, {name, content_type, kind, entity_id}) or None when it doesn't exist in THIS tenant (so other tenants' ids are just 'not found')."""
+    oid, tid = _file_oid(file_id), tenancy.require_tenant()
+    row = await get_db()["fs.files"].find_one({"_id": oid, "metadata.tenant_id": tid}) if oid else None
+    if not row:
+        return None
+    out = await AsyncGridFSBucket(get_db()).open_download_stream(oid)
+    return await out.read(), {"name": row["filename"], **{k: v for k, v in row["metadata"].items() if k != "tenant_id"}}
+
+
+async def delete_file(file_id: str | None) -> None:
+    oid, tid = _file_oid(file_id), tenancy.require_tenant()
+    if oid and await get_db()["fs.files"].find_one({"_id": oid, "metadata.tenant_id": tid}):
+        await AsyncGridFSBucket(get_db()).delete(oid)
 
 
 # (collection, keys, options). Tenant-owned ones lead with tenant_id.
@@ -119,6 +165,31 @@ INDEXES = [
     ("memberships", [("user_id", 1)], {}),
     ("memberships", [("invite_token_hash", 1)], {"unique": True, "partialFilterExpression": {"invite_token_hash": {"$type": "string"}}}),
     ("audit_log", [("tenant_id", 1), ("at", -1)], {}),
+    # org structure: rows are ended (active=False), never deleted, so history survives restructuring
+    ("teams", [("tenant_id", 1), ("status", 1)], {}),
+    ("team_members", [("tenant_id", 1), ("team_id", 1), ("member_id", 1)], {"unique": True, "partialFilterExpression": {"active": True}}),
+    ("team_members", [("tenant_id", 1), ("member_id", 1)], {}),
+    ("reporting_lines", [("tenant_id", 1), ("member_id", 1), ("manager_id", 1)], {"unique": True, "partialFilterExpression": {"active": True}}),
+    ("reporting_lines", [("tenant_id", 1), ("manager_id", 1)], {}),
+    ("candidates", [("tenant_id", 1), ("owner_member_id", 1)], {}),
+    ("jobs", [("tenant_id", 1), ("owner_member_id", 1)], {}),
+    ("job_distributions", [("tenant_id", 1), ("job_id", 1)], {}),
+    ("job_updates", [("tenant_id", 1), ("job_id", 1), ("at", -1)], {}),
+    ("assignments", [("tenant_id", 1), ("entity_id", 1), ("at", -1)], {}),
+    ("clients", [("tenant_id", 1), ("name", 1)], {}),
+    ("tasks", [("tenant_id", 1), ("assignee_member_id", 1), ("status", 1), ("due_at", 1)], {}),
+    ("candidates", [("tenant_id", 1), ("job_id", 1)], {}),
+    ("candidates", [("tenant_id", 1), ("email", 1)], {}),
+    # AI agent
+    ("agent_actions", [("tenant_id", 1), ("status", 1), ("owner_member_id", 1)], {}),
+    ("agent_actions", [("tenant_id", 1), ("idempotency_key", 1)], {"unique": True, "partialFilterExpression": {"idempotency_key": {"$type": "string"}}}),
+    ("ai_events", [("tenant_id", 1), ("candidate_id", 1), ("at", -1)], {}),
+    ("ai_events", [("tenant_id", 1), ("action_id", 1)], {}),
+    ("mailboxes", [("tenant_id", 1), ("owner_member_id", 1)], {}),
+    ("messages", [("tenant_id", 1), ("mailbox_id", 1), ("provider_msg_id", 1)], {"unique": True, "partialFilterExpression": {"provider_msg_id": {"$type": "string"}}}),
+    ("messages", [("tenant_id", 1), ("awaiting_reply", 1), ("created_at", 1)], {}),
+    ("notifications", [("tenant_id", 1), ("member_id", 1), ("at", -1)], {}),
+    ("email_templates", [("tenant_id", 1), ("key", 1)], {"unique": True}),
 ]
 
 

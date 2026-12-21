@@ -1,23 +1,37 @@
 import { useState } from 'react'
 import { Link, Navigate, NavLink, Route, Routes } from 'react-router-dom'
-import { CalendarClock, CalendarDays, Inbox, LogOut, ShieldCheck, Sparkles, Users } from 'lucide-react'
+import { Bot, Mail, Briefcase, Building2, CalendarClock, CalendarDays, CheckSquare, Columns3, Inbox, LayoutDashboard, LogOut, Network, ShieldCheck, Sparkles, Users } from 'lucide-react'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Toaster } from '@/components/ui/sonner'
 import { ChatSheet } from '@/components/ChatSheet'
-import { RequireAuth, useAuth } from '@/lib/auth'
+import { RequireAuth, useAuth, useCan } from '@/lib/auth'
 import AcceptInvite from '@/pages/AcceptInvite'
 import Calendar from '@/pages/Calendar'
 import Candidates from '@/pages/Candidates'
 import CandidateDetail from '@/pages/CandidateDetail'
+import Clients from '@/pages/Clients'
+import Dashboard from '@/pages/Dashboard'
 import Interviews from '@/pages/Interviews'
+import Jobs from '@/pages/Jobs'
 import Login from '@/pages/Login'
+import Approvals from '@/pages/Approvals'
+import Mailboxes, { MailboxCallback } from '@/pages/Mailboxes'
+import Org from '@/pages/Org'
 import Outbox from '@/pages/Outbox'
+import Pipeline from '@/pages/Pipeline'
 import SsoComplete from '@/pages/SsoComplete'
+import Tasks from '@/pages/Tasks'
 import Team from '@/pages/Team'
 
 const nav = [
-  { to: '/', label: 'Candidates', icon: Users, end: true },
+  { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
+  { to: '/pipeline', label: 'Pipeline', icon: Columns3, end: false },
+  { to: '/candidates', label: 'Candidates', icon: Users, end: true },
+  { to: '/jobs', label: 'Jobs', icon: Briefcase, end: false },
+  { to: '/tasks', label: 'Tasks', icon: CheckSquare, end: false },
   { to: '/interviews', label: 'Interviews', icon: CalendarClock, end: false },
+  { to: '/approvals', label: 'Approvals', icon: Bot, end: false },
+  { to: '/mailboxes', label: 'Mailboxes', icon: Mail, end: false },
   { to: '/outbox', label: 'Outbox', icon: Inbox, end: false },
 ]
 
@@ -38,8 +52,14 @@ export default function App() {
 function Shell() {
   const [chatOpen, setChatOpen] = useState(false)
   const { me, logout } = useAuth()
-  const isAdmin = me?.role === 'tenant_admin'
-  const items = isAdmin ? [...nav, { to: '/team', label: 'Team', icon: ShieldCheck, end: false }] : nav
+  const can = useCan()
+  const isAdmin = can('org.manage')
+  const items = [
+    ...nav,
+    ...(can('jobs.manage') ? [{ to: '/clients', label: 'Clients', icon: Building2, end: false }] : []),
+    ...(can('workload.view') ? [{ to: '/org', label: 'Organisation', icon: Network, end: false }] : []),
+    ...(isAdmin ? [{ to: '/team', label: 'Team', icon: ShieldCheck, end: false }] : []),
+  ]
   return (
     <div className="flex min-h-screen bg-muted/30">
       <aside className="hidden w-56 shrink-0 flex-col border-r bg-background p-4 md:flex">
@@ -74,11 +94,20 @@ function Shell() {
         </header>
         <main className="flex-1 p-6 pb-24">
           <Routes>
-            <Route path="/" element={<Candidates />} />
+            <Route path="/" element={<Dashboard />} />
+            <Route path="/candidates" element={<Candidates />} />
+            <Route path="/pipeline" element={<Pipeline />} />
+            <Route path="/tasks" element={<Tasks />} />
+            <Route path="/clients" element={can('jobs.manage') ? <Clients /> : <Navigate to="/" replace />} />
             <Route path="/candidates/:id" element={<CandidateDetail />} />
             <Route path="/calendar" element={<Calendar />} />
             <Route path="/interviews" element={<Interviews />} />
             <Route path="/outbox" element={<Outbox />} />
+            <Route path="/approvals" element={<Approvals />} />
+            <Route path="/mailboxes" element={<Mailboxes />} />
+            <Route path="/mailbox-callback" element={<MailboxCallback />} />
+            <Route path="/jobs" element={<Jobs />} />
+            <Route path="/org" element={can('workload.view') ? <Org /> : <Navigate to="/" replace />} />
             <Route path="/team" element={isAdmin ? <Team /> : <Navigate to="/" replace />} />
           </Routes>
         </main>

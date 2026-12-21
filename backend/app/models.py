@@ -16,9 +16,9 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-STATUSES = ["applied", "screening", "interview", "offer", "onboarding", "hired", "rejected"]
-Status = Literal["applied", "screening", "interview", "offer", "onboarding", "hired", "rejected"]
-InterviewStatus = Literal["scheduled", "rescheduled"]  # only values the code writes today
+# Pipeline stages are per-tenant data now (see workflow.py); a candidate's `status` is a stage key.
+InterviewStatus = Literal["scheduled", "rescheduled", "completed", "cancelled", "no_show"]
+InterviewResult = Literal["pass", "fail", "hold"]
 Direction = Literal["out", "in", "internal"]
 DEFAULT_DOCS =["Resume", "ID proof"]
 
@@ -26,12 +26,48 @@ DEFAULT_DOCS =["Resume", "ID proof"]
 class CandidateIn(BaseModel):
     name: str
     email: str
-    role: str
-    hiring_manager_id: str | None = None
+    role: str = ""  # taken from the job when job_id is given
+    hiring_manager_id: str | None = None  # likewise: the job's client contact wins
+    job_id: str | None = None
+    phone: str = ""
+    current_company: str = ""
+    experience_years: float | None = None
+    source: str = ""  # free text: Naukri, LinkedIn, referral...
+
+
+class AssignIn(BaseModel):
+    member_id: str | None = None  # null = unassigned pool
+
+
+class BulkAssignIn(BaseModel):
+    candidate_ids: list[str]
+    member_id: str | None = None
 
 
 class StatusIn(BaseModel):
-    status: Status
+    status: str  # validated against the tenant's workflow
+
+
+class FeedbackIn(BaseModel):
+    text: str
+    decision: Literal["approved", "rejected", "hold"] | None = None
+
+
+class InterviewIn(BaseModel):
+    starts_at: str
+    duration_min: int = 45
+    round: str = ""
+    mode: Literal["video", "phone", "onsite"] = "video"
+    interviewer_id: str | None = None  # a client contact (hiring_managers)
+    interviewer: str = ""
+    note: str = ""
+
+
+class InterviewPatch(BaseModel):
+    status: InterviewStatus | None = None
+    result: InterviewResult | None = None
+    feedback: str | None = None
+    starts_at: str | None = None
 
 
 class ChatIn(BaseModel):

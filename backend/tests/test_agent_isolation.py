@@ -61,7 +61,7 @@ def attacks(w) -> list[tuple[str, dict]]:
 async def test_tools_cannot_reach_other_tenant(world):
     w = world
     before = await snapshot(w["b"])
-    with repo.tenant_context(w["a"]):
+    with repo.tenant_context(w["a"], member=(w["ua"]["membership_id"], "recruiter")):
         for name, args in attacks(w):
             out = await getattr(tools, name).ainvoke(args)
             assert out.startswith("Error:") and not any(x in out for x in LEAK), (name, args, out)
@@ -88,12 +88,17 @@ async def test_agent_context_reaches_tools_and_is_attributed(client, world, monk
     llm = ScriptedLLM([("update_candidate_status", {"candidate": "c1", "status": "offer"})])  # ONE instance: it holds the script
     monkeypatch.setattr(graph, "_llm", lambda: llm)
     r = await client.post("/api/agent/chat", headers=w["H"], json={"message": "move c1"})
-    assert r.status_code == 200 and "now 'offer'" in r.json()["actions"][0]["result"]
+    assert r.status_code == 200 and "Queued for approval" in r.json()["actions"][0]["result"]  # the agent proposes; it never changes a stage itself
+    with repo.tenant_context(w["a"]):
+        assert (await repo.find_one("candidates", {"ref": "c1"}))["status"] != "offer"
+    aid = (await client.get("/api/ai/actions", headers=w["H"])).json()["items"][0]["id"]
+    assert (await client.post(f"/api/ai/actions/{aid}/approve", headers=w["H"])).json()["status"] == "executed"
     with repo.tenant_context(w["a"]):
         c1 = await repo.find_one("candidates", {"ref": "c1"})
         assert c1["status"] == "offer"
-        act = await repo.find("activities", {"candidate_id": c1["_id"]})
-    assert act and act[0]["actor_id"] == w["ua"]["user_id"]  # the agent acts on behalf of the logged-in user
+        act = await repo.find("agent_actions", {"candidate_id": c1["_id"]})
+        hist = await repo.find("activities", {"candidate_id": c1["_id"], "type": "stage"})
+    assert act[0]["created_by"] == w["ua"]["user_id"] and act[0]["decided_by"] == w["ua"]["user_id"] and hist[0]["actor_id"] == w["ua"]["user_id"]
     with repo.tenant_context(w["b"]):
         assert (await repo.find_one("candidates", {"ref": "c1"}))["status"] != "offer"  # B's c1 is a different candidate
 

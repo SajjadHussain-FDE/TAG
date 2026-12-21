@@ -6,7 +6,7 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from ..config import settings
-from .. import repo
+from .. import access, repo, workflow
 from .prompts import build_system
 from .tools import TOOLS
 
@@ -28,9 +28,10 @@ def _llm():
 
 
 async def agent_node(state: MessagesState):
-    rows = await repo.find("candidates", limit=200)
+    rows = await repo.find("candidates", await access.candidate_filter(), limit=200)
     roster = "\n".join(f"{c['ref']}: {c['name']} - {c['role']} [{c['status']}]" for c in rows)
-    reply = await _llm().ainvoke([SystemMessage(build_system(roster))] + state["messages"])
+    stages = ", ".join(f"{s['key']} = {s['label']}" for s in await workflow.stages())
+    reply = await _llm().ainvoke([SystemMessage(build_system(roster, stages))] + state["messages"])
     return {"messages": [reply]}
 
 

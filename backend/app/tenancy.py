@@ -4,6 +4,7 @@ from contextvars import ContextVar
 
 current_tenant: ContextVar[str | None] = ContextVar("current_tenant", default=None)
 current_actor: ContextVar[str | None] = ContextVar("current_actor", default=None)
+current_member: ContextVar[tuple[str, str] | None] = ContextVar("current_member", default=None)  # (membership_id, role)
 platform_mode: ContextVar[bool] = ContextVar("platform_mode", default=False)
 
 

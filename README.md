@@ -76,6 +76,49 @@ Each company (tenant) only ever sees its own data. Users belong to a company thr
   Candidates also accept `status`, `role`, `q`; interviews accept `from`/`to`.
 - Background jobs must run inside `with repo.tenant_context(tenant_id): ...`; without it, tenant data access raises.
 
+### Organisation structure and visibility
+
+Each company shapes its own structure; nothing is hardcoded. Four independent things (`app/access.py`, `app/org.py`):
+- **Role** (`tenant_admin`, `manager`, `recruiter`): what you may do (`app/permissions.py`). Routes check capabilities, not role names.
+- **Reporting lines**: who reports to whom. A member can have several managers. No loops.
+- **Teams**: flat groups. A member is in any number of teams; "lead" is a team attribute, not a role.
+- **Ownership**: `owner_member_id` on candidates and jobs. Empty = the unassigned pool.
+
+Being a Manager does not need a team, and a recruiter needs neither a team nor a manager. Visibility is **scoped by default**: a recruiter
+sees only what they own; a Manager (or admin) also sees their transitive reports' work and that of the members of teams they lead; admins see
+everything. Managers and admins also see the unassigned pool so they can assign it. Out-of-scope ids are 404, and the AI agent runs under the same
+scope as the person asking. Roles and reporting are separate, so a demoted Manager keeps their reporting rows but their scope shrinks to themselves.
+Deactivated members drop out of everyone's scope; reactivating restores it. An admin can switch a company to `open` (everyone sees everything) under **Organisation**.
+
+Restructuring never rewrites history: candidates and jobs point at stable membership ids, structure rows are ended (`active=false`), never deleted,
+and every handover is kept in `assignments`. Removing a member returns their work to the unassigned pool.
+
+**Existing data:** candidates created before this have no owner, so they are in the unassigned pool and recruiters will see none of them until an admin
+or Manager assigns them (Candidates page, or `POST /api/candidates/bulk-assign`). To keep the old behaviour while you do that, set the policy to `open`.
+
+Jobs are minimal: a JD with an owner, shared with members/teams inside your scope, plus a client-update feed everyone it is shared with can read.
+Not built yet: HUB & SPOKE (nested teams), per-company custom roles, un-sharing a job, reassigning a job's owner, placement/time-to-fill metrics.
+
+### Recruitment workflow
+
+The day-to-day flow, all tenant-isolated and filtered by the visibility rules above:
+
+1. A **manager** adds a **client** (and its contacts) on *Clients*, then a **job** with the JD text and/or a JD file, and shares it with
+   people or teams (*Jobs*).
+2. A **recruiter** sources candidates by hand (Naukri, LinkedIn, referrals; there is no Naukri integration) and adds them against a job
+   they were given: profile, source, resume. One candidate is one role; the same email can't be added twice.
+3. Each candidate moves through the company's **pipeline stages** (default: Sourced, Screening, Submitted to client, Client approved,
+   Interview, Selected, Offer, Joining, Joined, Rejected). Admins edit the list under *Organisation > Pipeline stages*: rename, reorder,
+   add, remove (not while candidates are in it). Any stage can follow any other, and each move is logged with from/to.
+4. Per candidate: resume, **client feedback**, **interviews** with outcome (pass/fail/hold), **follow-up tasks** and a full **history**
+   (stage moves, assignments, feedback, interviews, tasks).
+5. Views: *Pipeline* (a board per stage, optionally per job), *Dashboard* (candidates by stage, job progress, pending actions: overdue
+   tasks, interviews without an outcome, unassigned candidates) and the workload table (now with open/overdue tasks).
+
+Files (resumes, JDs) live in MongoDB GridFS, tagged with the tenant and re-checked on every read; they are exactly as visible as the
+candidate or job they belong to. Uploads are a raw `PUT ...?filename=` body, max 10 MB, pdf/doc/docx/txt/rtf only, served as downloads.
+A manager also sees every candidate on a job they own, even if a recruiter outside their reporting line sourced it.
+
 ### Security
 
 Set `JWT_SECRET` (a long random string, e.g. `python -c "import secrets; print(secrets.token_urlsafe(48))"`) in `backend/.env`.
@@ -177,6 +220,42 @@ python -m scripts.migrate_to_tenants --apply --tenant-name "Acme" --admin-email 
 data, so store or delete it deliberately), then stamps `tenant_id` and the candidate `ref`, carries the id counters over,
 creates the tenant and its first admin invite, swaps the indexes and verifies the counts. Existing ids never change and it is
 safe to re-run. Rehearse on a copy first.
+
+## AI agent (approvals, mailboxes, follow-ups)
+
+The agent **proposes; people approve.** Every email, interview and stage move it wants to make is a row in `agent_actions` (page **Approvals**) and
+only runs when the right person approves it. Code: `actions.py` (the gate and audit), `ai.py` (LLM parsing/analysis/outreach/feedback), `mail.py`
+(Gmail + Microsoft 365), `inbound.py` (reading mailboxes), `scheduler.py` (background loop), `ai_routes.py` (HTTP).
+
+- **Approval rules.** Emails can only be released by the owner of the sending mailbox (they go out from it); stage changes by the candidate's owner or a manager
+  whose scope contains them. An admin (`automation.manage`) may let **templated** outreach / follow-up / reminder / forward emails run without approval
+  (*Mailboxes > Automation rules*), but only from a mailbox whose owner ticked "allow rule-based auto-send", within a daily cap. Free-form replies, client
+  updates, interviews and stage changes can never auto-run. Editing a proposed email before approving it is logged (before/after).
+- **Audit.** `ai_events` is append-only (suggested, edited, approved/auto_approved, executed, failed, parsed, analysed, inbound_matched...), also shown on the candidate timeline. `GET /api/ai/events`.
+- **Mailboxes.** Each recruiter connects their own (Gmail/Microsoft OAuth, tokens encrypted with `MAILBOX_TOKEN_KEY`; generate one with
+  `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`). Only mail arriving after connecting is read, only while "watch" is on, only as
+  that member. **It reads only mail from the candidates that member owns:** the provider is asked for exactly those sender addresses (each sender is re-checked before any body or attachment is fetched), no candidates means no request at all, and every sync logs counts only (`mailbox_sync`). This is enforced by TAG's code, not by the Google/Microsoft permission (neither offers one narrower than "read the mailbox"). A candidate writing from a different address is ignored. Admins see that a mailbox exists and can disconnect it, never its mail.
+  **Set up** (you do this; secrets never pass through the repo). Redirect URI for both providers: `<PUBLIC_BASE_URL>/mailbox-callback` (locally `http://localhost:5173/mailbox-callback`).
+  Put the ids and secrets in `backend/.env` (`GOOGLE_CLIENT_ID/SECRET`, `MICROSOFT_CLIENT_ID/SECRET`, the same variables SSO uses) and restart. The *Mailboxes* page greys out a button whose keys are missing and says why.
+  - *Google* (Cloud Console): enable the **Gmail API**; OAuth consent screen with scopes `openid`, `email`, `gmail.readonly`, `gmail.send`; while the app is in *Testing*, add each recruiter as a **test user**
+    (they see an "unverified app" warning, and Google expires refresh tokens after 7 days, so reconnect weekly until the app is verified or is Internal to your Workspace); Credentials > OAuth client ID > Web application > the redirect URI.
+    The two Gmail scopes are *restricted*: production use needs Google's app verification.
+  - *Microsoft* (Entra > App registrations): account type **multitenant, work/school** (personal Outlook.com accounts are refused by design); Web redirect URI as above; API permissions, Microsoft Graph, *Delegated*:
+    `Mail.Read`, `Mail.Send`, `User.Read`, `offline_access`; create a client secret and use its **value**. If a company blocks user consent, its tenant admin grants it once.
+  - Then *Mailboxes > Connect*, approve in the provider's window, and use **Sync now** to test without waiting for the minute loop.
+- **Inbound.** A reply is matched by its sender address against the candidates the mailbox owner owns. It is stored, attachments are saved (resume attached / documents ticked), the
+  profile is updated (notice period, CTC, location, slots), the recruiter is notified, and approval-gated proposals are created (forward to the owner's managers with the resume, stage move, a drafted reply).
+  Email text only goes to a tool-less extraction call, never to the chat agent.
+- **Follow-ups and reminders.** Unanswered outreach is chased after `followup_after_hours` (default 48) up to `max_followups` (2); a reply stops it. Interviews in the next 24h get a reminder email proposal and a notification.
+- **Client feedback.** `POST /api/candidates/{id}/client-feedback` (or the agent or the UI; client replies are not read from mailboxes) records it, notifies the owner and queues a fixed-wording candidate update plus the stage move.
+- **Templates.** Defaults ship in code; `PUT /api/ai/templates/{key}` (admin/manager) overrides one. Rules only ever send templates.
+- Background loop is in-process (`SCHEDULER_ENABLED`, `SCHEDULER_INTERVAL_SECONDS`); claims make a second instance safe. Needs `OPENROUTER_API_KEY` for parsing/analysis/extraction; without it mail is still stored.
+
+Interview emails carry a calendar invite (`interview.ics`, floating wall-clock time; a reschedule reuses the same event id so calendars move it). Uploading a resume or JD (or creating a job with JD text) parses it right away, best effort: no model or an unreadable file never fails the upload. Templates are edited under *Mailboxes > Email templates*; the candidate page has an *AI assistant* card (analyse fit, parse resume, draft outreach).
+
+Not built / known limits: real Gmail and Microsoft round trips are untested (no credentials here; tests use a fake provider and a scripted LLM); mail is polled (about a minute of delay), not pushed,
+because push needs a public webhook URL and provider subscriptions that renew; the invite is an email attachment, not an event written to the recruiter's Google/Outlook calendar; legacy `.doc` is stored but not parsed
+(no reliable pure-Python reader; save as docx/pdf); an `executing` action left by a crash is never retried (check the mailbox's Sent folder).
 
 ## Tests
 

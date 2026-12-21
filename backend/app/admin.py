@@ -5,7 +5,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from . import members, repo, tenancy
+from . import members, org, repo, tenancy
 from .activity import audit
 from .auth import require_role
 from .db import ser
@@ -13,7 +13,7 @@ from .paging import PageParams, envelope
 
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_role("tenant_admin"))])
 
-Role = Literal["tenant_admin", "recruiter"]
+Role = Literal["tenant_admin", "manager", "recruiter"]
 
 
 class InviteIn(BaseModel):
@@ -76,6 +76,8 @@ async def set_role(mid: str, body: RoleIn):
     m = await _member(mid)
     if body.role != "tenant_admin":
         await _keep_an_admin(m)
+    if body.role == "manager" and m["status"] != "active":
+        raise HTTPException(409, "Only active members can be made Manager")
     await repo.update("memberships", {"_id": mid}, {"role": body.role})
     await audit("member.role", "membership", mid, {"from": m["role"], "to": body.role})
     return {"ok": True}
@@ -107,6 +109,7 @@ async def remove(mid: str):
     m = await _member(mid)
     await _keep_an_admin(m)
     await repo.delete("memberships", {"_id": mid})
+    await org.release_member(mid)
     await audit("member.remove", "membership", mid, {"user_id": m["user_id"], "was": m["status"]})
     return {"ok": True}
 

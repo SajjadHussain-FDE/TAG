@@ -50,6 +50,12 @@ export function useAuth() {
   return v
 }
 
+/** UI gating only; the server enforces every capability itself. */
+export function useCan() {
+  const { me } = useAuth()
+  return (cap: string) => !!me?.capabilities?.includes(cap)
+}
+
 export function RequireAuth({ children }: { children: ReactNode }) {
   const { me, loading } = useAuth()
   const loc = useLocation()

@@ -12,7 +12,7 @@ export default function Outbox() {
   return (
     <div className="mx-auto max-w-3xl">
       <h1 className="mb-1 text-xl font-semibold">Outbox</h1>
-      <p className="mb-4 text-sm text-muted-foreground">Emails are simulated in v0.5 — everything the agent "sends" lands here.</p>
+      <p className="mb-4 text-sm text-muted-foreground">Every email sent from a connected mailbox, and every reply TAG matched to a candidate.</p>
       {isLoading ? <p className="text-sm text-muted-foreground">Loading…</p> : <MessageList messages={data?.items ?? []} showCandidate />}
       {data && <Pager total={data.total} skip={skip} limit={PAGE_SIZE} onSkip={setSkip} />}
     </div>

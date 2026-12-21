@@ -15,6 +15,7 @@ from .activity import audit
 from .config import settings
 from .db import now
 from .members import hash_token
+from .permissions import CAPS, can
 
 MIN_PASSWORD = 10
 _ph = PasswordHasher()
@@ -51,6 +52,9 @@ class Principal:
     name: str
     tenant_name: str
 
+    def can(self, cap: str) -> bool:
+        return can(self.role, cap)
+
 
 async def _authenticate(authorization: str | None) -> Principal:
     scheme, _, token = (authorization or "").partition(" ")
@@ -73,13 +77,21 @@ async def _authenticate(authorization: str | None) -> Principal:
 async def get_principal(authorization: str | None = Header(None)):
     """Dependency for every protected route: authenticate, then run the request inside the user's tenant."""
     p = await _authenticate(authorization)
-    with repo.tenant_context(p.tenant_id, actor=p.user_id):
+    with repo.tenant_context(p.tenant_id, actor=p.user_id, member=(p.membership_id, p.role)):
         yield p
 
 
 def require_role(*roles: str):
     async def dep(p: Principal = Depends(get_principal)) -> Principal:
         if p.role not in roles:
+            raise HTTPException(403, "Insufficient role")
+        return p
+    return dep
+
+
+def require_cap(cap: str):
+    async def dep(p: Principal = Depends(get_principal)) -> Principal:
+        if not p.can(cap):
             raise HTTPException(403, "Insufficient role")
         return p
     return dep
@@ -129,6 +141,7 @@ async def open_session(user: dict, tenant_id: str | None = None, via: str = "pas
         "user": {"id": user["_id"], "email": user["email"], "name": user["name"]},
         "tenant": {"id": t["_id"], "name": t["name"]},
         "role": m["role"],
+        "capabilities": sorted(CAPS[m["role"]]),
     }
 
 
@@ -173,4 +186,4 @@ async def accept_invite(body: AcceptIn):
 
 @router.get("/me")
 async def me(p: Principal = Depends(get_principal)):
-    return {"user": {"id": p.user_id, "email": p.email, "name": p.name}, "tenant": {"id": p.tenant_id, "name": p.tenant_name}, "role": p.role}
+    return {"user": {"id": p.user_id, "email": p.email, "name": p.name}, "tenant": {"id": p.tenant_id, "name": p.tenant_name}, "role": p.role, "capabilities": sorted(CAPS[p.role])}

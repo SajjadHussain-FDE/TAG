@@ -34,6 +34,6 @@ async def test_detail_404_create_and_status(client, acme):
 async def test_agent_tools_schedule(acme):
     from app.agent import tools as t
 
-    with repo.tenant_context(acme[0]):
-        assert "scheduled" in await t.schedule_interview.ainvoke({"candidate": "Priya", "starts_at": "2027-01-05T10:00"})
-        assert "moved" in await t.reschedule_interview.ainvoke({"candidate": "c1", "new_starts_at": "2027-01-06T11:00"})
+    with repo.tenant_context(acme[0], member=("mb-any", "tenant_admin")):  # tools need a caller; an admin sees the whole tenant
+        assert "Queued for approval" in await t.schedule_interview.ainvoke({"candidate": "Priya", "starts_at": "2027-01-05T10:00"})
+        assert "Queued for approval" in await t.reschedule_interview.ainvoke({"candidate": "Marcus", "new_starts_at": "2027-01-06T11:00"})

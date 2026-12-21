@@ -19,6 +19,10 @@ class Settings(BaseSettings):
     google_client_secret: str = ""
     microsoft_client_id: str = ""
     microsoft_client_secret: str = ""
+    # AI agent: mailbox tokens are encrypted with this Fernet key (connecting a mailbox is refused without it)
+    mailbox_token_key: str = ""
+    scheduler_enabled: bool = True  # in-process loop: mailbox polling, follow-ups, reminders
+    scheduler_interval_seconds: int = 60
     # Platform operator dashboard (off by default; see README "Platform dashboard")
     platform_enabled: bool = False
     platform_jwt_secret: str = ""  # its own signing secret, never the tenant JWT_SECRET

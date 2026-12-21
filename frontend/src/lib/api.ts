@@ -1,32 +1,76 @@
-export const STATUSES = ['applied', 'screening', 'interview', 'offer', 'onboarding', 'hired', 'rejected'] as const
-export type Status = (typeof STATUSES)[number]
-export type Role = 'tenant_admin' | 'recruiter'
+// Pipeline stages are per-company data (GET /workflow); a candidate's status is a stage key.
+export type Status = string
+export type StageKind = 'active' | 'won' | 'lost'
+export interface Stage { key: string; label: string; kind: StageKind }
+export type Role = 'tenant_admin' | 'manager' | 'recruiter'
 export const ROLES: { value: Role; label: string }[] = [
   { value: 'tenant_admin', label: 'Tenant admin' },
+  { value: 'manager', label: 'Manager' },
   { value: 'recruiter', label: 'Recruiter' },
 ]
 export const PAGE_SIZE = 25
 
 export interface Page<T> { items: T[]; total: number; limit: number; skip: number }
-export interface HiringManager { id: string; name: string; email: string }
+export interface HiringManager { id: string; name: string; email: string; client_id?: string | null }
 export interface CandidateRow {
   id: string; ref: string; name: string; email: string; role: string; status: Status
-  hiring_manager_id: string | null; hiring_manager: string | null
+  hiring_manager_id: string | null; hiring_manager: string | null; owner_member_id: string | null
+  job_id: string | null; job_title: string | null; client_name: string | null
+  phone?: string; current_company?: string; experience_years?: number | null; source?: string; resume_file_id?: string | null
   docs_received: number; docs_total: number; next_interview: string | null
 }
 export interface Doc { id: string; name: string; received: boolean; last_requested_at: string | null }
-export interface Interview { id: string; candidate_id: string; candidate_name?: string; starts_at: string; duration_min: number; status: string; interviewer: string | null; note: string }
+export interface Interview {
+  id: string; candidate_id: string; candidate_name?: string; starts_at: string; duration_min: number; status: string; interviewer: string | null; note: string
+  round?: string; mode?: string; result?: 'pass' | 'fail' | 'hold' | null; feedback?: string
+}
 export interface OnboardingItem { id: string; title: string; done: boolean }
 export interface Message { id: string; candidate_id: string; candidate_name?: string; direction: 'out' | 'in' | 'internal'; to_addr: string; subject: string; body: string; created_at: string }
-export interface Activity { id: string; text: string; created_at: string; actor_id?: string | null }
+export interface Activity { id: string; text: string; created_at: string; actor_id?: string | null; type?: 'stage' | 'feedback' | 'assign' | 'interview' | 'task' | 'note'; meta?: Record<string, unknown> }
+export interface Fit { score: number; recommendation: 'advance' | 'hold' | 'reject'; strengths: string[]; gaps: string[]; summary: string }
 export interface CandidateDetail extends Omit<CandidateRow, 'hiring_manager' | 'docs_received' | 'docs_total' | 'next_interview'> {
-  hiring_manager: HiringManager | null
+  analysis?: Fit | null; parsed_profile?: { summary: string; skills: string[] } | null; profile?: Record<string, unknown> | null
+  hiring_manager: HiringManager | null; job: Job | null
   documents: Doc[]; interviews: Interview[]; onboarding: OnboardingItem[]; messages: Message[]; activities: Activity[]
 }
 export interface AgentAction { tool: string; args: Record<string, unknown>; result: string }
 export interface AgentReply { reply: string; actions: AgentAction[] }
 
-export interface Me { user: { id: string; email: string; name: string }; tenant: { id: string; name: string }; role: Role }
+export interface Me { user: { id: string; email: string; name: string }; tenant: { id: string; name: string }; role: Role; capabilities: string[] }
+export interface Person { id: string; name: string; email: string; role: Role }
+export interface Team { id: string; name: string; status: 'active' | 'archived'; members: { member_id: string; team_role: 'lead' | 'member' }[] }
+export interface OrgTree { teams: Team[]; reporting: { member_id: string; manager_id: string }[] }
+export interface WorkloadRow { member_id: string; name: string; role: Role; candidates: Record<string, number>; open_jobs: number; open_tasks: number; overdue_tasks: number; activities_30d: number }
+export interface Workload { members: WorkloadRow[]; unassigned: Record<string, number> }
+export type Visibility = 'scoped' | 'open'
+export interface Job {
+  id: string; title: string; jd_text: string; client_name: string; client_id?: string | null; client_contact_id: string | null; jd_file_id?: string | null
+  status: 'open' | 'on_hold' | 'closed'; owner_member_id: string; created_at: string; by_stage?: Record<string, number>
+}
+export interface Client { id: string; name: string; industry: string; notes: string; status: 'active' | 'inactive'; contacts: HiringManager[]; jobs: number }
+export interface Task {
+  id: string; title: string; due_at: string; status: 'open' | 'done'; candidate_id: string | null; job_id: string | null
+  assignee_member_id: string; assignee_name: string | null; candidate_name: string | null
+}
+export interface PipelineCard { id: string; name: string; role: string; job_id: string | null; owner_member_id: string | null; status: string; stage_changed_at: string | null }
+export interface Pipeline { stages: (Stage & { count: number; candidates: PipelineCard[] })[]; total: number; truncated: boolean }
+export interface Dashboard {
+  candidates: { total: number; by_stage: Record<string, number> }
+  jobs: { id: string; title: string; client_name: string; status: string; by_stage: Record<string, number>; total: number }[]
+  pending: { overdue_tasks: number; tasks_due_soon: number; interviews_awaiting_feedback: number; unassigned_candidates: number }
+}
+export interface JobDetail extends Job {
+  distributions: { id: string; member_id: string | null; team_id: string | null }[]
+  updates: { id: string; text: string; posted_by: string | null; at: string }[]
+}
+export interface AiAction {
+  id: string; kind: string; status: string; summary: string; candidate_id: string | null; candidate_name?: string | null
+  payload: { to?: string; subject?: string; body?: string; [k: string]: unknown }; error?: string | null; created_at: string; source: string
+}
+export interface Mailbox { id: string; provider: string; address: string; status: string; monitor_enabled: boolean; send_enabled: boolean; auto_send_allowed: boolean; mine: boolean; last_sync_at: string | null; watching?: number }
+export interface AiSettings { auto: string[]; followup_after_hours: number; max_followups: number; daily_auto_cap: number; auto_allowed_kinds: string[] }
+export interface EmailTemplate { key: string; subject: string; body: string; custom: boolean }
+export interface Notification { id: string; text: string; read: boolean; at: string; candidate_id: string | null }
 export interface LoginOut extends Me { token: string }
 export interface Member {
   id: string; user_id: string; email: string | null; name: string | null; role: Role
@@ -73,6 +117,26 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   }
   return res.json()
 }
+async function raw(path: string, init: RequestInit): Promise<Response> {
+  const t = token.get()
+  const res = await fetch(`/api${path}`, { ...init, headers: { ...(t ? { Authorization: `Bearer ${t}` } : {}), ...init.headers } })
+  if (!res.ok) {
+    if (res.status === 401) onUnauthorized()
+    const d = (await res.json().catch(() => null))?.detail
+    throw new ApiError(res.status, typeof d === 'string' ? d : `${res.status} ${res.statusText}`, d)
+  }
+  return res
+}
+/** Files go as the raw request body (the server takes `?filename=`), so no multipart is needed. */
+const upload = (path: string, file: File) => raw(`${path}?filename=${encodeURIComponent(file.name)}`, { method: 'PUT', body: file })
+/** Downloads need the Authorization header, so fetch the bytes and hand them to the browser as a file. */
+async function download(path: string, fallbackName: string) {
+  const res = await raw(path, {})
+  const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? fallbackName
+  const url = URL.createObjectURL(await res.blob())
+  Object.assign(document.createElement('a'), { href: url, download: name }).click()
+  URL.revokeObjectURL(url)
+}
 const send = (method: string, body?: unknown) => ({ method, body: body === undefined ? undefined : JSON.stringify(body) })
 const qs = (o: Record<string, string | number | null | undefined>) => {
   const p = new URLSearchParams()
@@ -89,12 +153,28 @@ export const api = {
   providers: () => req<Record<'google' | 'microsoft', boolean>>('/auth/providers'),
   ssoSession: (t: string, tenant_id?: string) => req<LoginOut>('/auth/sso/session', send('POST', { t, tenant_id })),
 
-  candidates: (p: PageQ & { status?: string; role?: string; q?: string }) => req<Page<CandidateRow>>(`/candidates${qs(p)}`),
+  candidates: (p: PageQ & { status?: string; role?: string; q?: string; job_id?: string }) => req<Page<CandidateRow>>(`/candidates${qs(p)}`),
   candidateRoles: () => req<string[]>('/candidates/roles'),
   candidate: (id: string) => req<CandidateDetail>(`/candidates/${id}`),
   hiringManagers: () => req<HiringManager[]>('/hiring-managers'),
-  createCandidate: (b: { name: string; email: string; role: string; hiring_manager_id: string | null }) =>
+  createCandidate: (b: { name: string; email: string; job_id: string; phone?: string; current_company?: string; experience_years?: number | null; source?: string }) =>
     req<CandidateRow>('/candidates', send('POST', b)),
+  uploadResume: (id: string, file: File) => upload(`/candidates/${id}/resume`, file),
+  downloadResume: (id: string) => download(`/candidates/${id}/resume`, 'resume'),
+  addFeedback: (id: string, text: string, decision: 'approved' | 'rejected' | 'hold' | null) => req(`/candidates/${id}/feedback`, send('POST', { text, decision })),
+  addInterview: (id: string, b: { starts_at: string; round: string; mode: string; interviewer: string }) => req(`/candidates/${id}/interviews`, send('POST', b)),
+  updateInterview: (id: string, b: { status?: string; result?: string; feedback?: string }) => req(`/interviews/${id}`, send('PATCH', b)),
+
+  workflow: () => req<{ stages: Stage[] }>('/workflow'),
+  setWorkflow: (stages: Stage[]) => req('/workflow', send('PUT', { stages })),
+  pipeline: (job_id?: string) => req<Pipeline>(`/pipeline${qs({ job_id })}`),
+  dashboard: () => req<Dashboard>('/dashboard'),
+  clients: () => req<Client[]>('/clients'),
+  createClient: (b: { name: string; industry: string }) => req<Client>('/clients', send('POST', b)),
+  addContact: (id: string, b: { name: string; email: string }) => req(`/clients/${id}/contacts`, send('POST', b)),
+  tasks: (p: PageQ & { status?: 'open' | 'done' | 'all'; mine?: boolean; overdue?: boolean }) => req<Page<Task>>(`/tasks${qs({ ...p, mine: p.mine ? 'true' : undefined, overdue: p.overdue ? 'true' : undefined })}`),
+  createTask: (b: { title: string; due_at: string; candidate_id?: string | null; assignee_member_id?: string | null }) => req('/tasks', send('POST', b)),
+  setTask: (id: string, status: 'open' | 'done') => req(`/tasks/${id}`, send('PATCH', { status })),
   setStatus: (id: string, status: Status) => req(`/candidates/${id}/status`, send('PATCH', { status })),
   setDoc: (id: string, received: boolean) => req(`/documents/${id}`, send('PATCH', { received })),
   setOnboarding: (id: string, done: boolean) => req(`/onboarding/${id}`, send('PATCH', { done })),
@@ -104,6 +184,49 @@ export const api = {
   candidateReply: (candidate_id: string, message: string) =>
     req<AgentReply>('/agent/candidate-reply', send('POST', { candidate_id, message })),
 
+  assignCandidate: (id: string, member_id: string | null) => req(`/candidates/${id}/assign`, send('POST', { member_id })),
+
+  // Organisation (reads are scoped server-side to what the caller may see; writes are admin-only)
+  people: () => req<Person[]>('/org/people'),
+  orgTree: () => req<OrgTree>('/org/tree'),
+  workload: () => req<Workload>('/org/workload'),
+  visibility: () => req<{ visibility_policy: Visibility }>('/org/settings'),
+  setVisibility: (visibility_policy: Visibility) => req('/org/settings', send('PUT', { visibility_policy })),
+  createTeam: (name: string) => req('/org/teams', send('POST', { name })),
+  patchTeam: (id: string, b: { name?: string; status?: 'active' | 'archived' }) => req(`/org/teams/${id}`, send('PATCH', b)),
+  setTeamMember: (team: string, member: string, team_role: 'lead' | 'member') => req(`/org/teams/${team}/members/${member}`, send('PUT', { team_role })),
+  removeTeamMember: (team: string, member: string) => req(`/org/teams/${team}/members/${member}`, send('DELETE')),
+  setReporting: (member: string, manager_ids: string[]) => req(`/org/members/${member}/reporting`, send('PUT', { manager_ids })),
+
+  jobs: (p: PageQ) => req<Page<Job>>(`/jobs${qs(p)}`),
+  job: (id: string) => req<JobDetail>(`/jobs/${id}`),
+  createJob: (b: { title: string; jd_text: string; client_id: string | null; client_contact_id: string | null }) => req<Job>('/jobs', send('POST', b)),
+  uploadJd: (id: string, file: File) => upload(`/jobs/${id}/jd-file`, file),
+  downloadJd: (id: string) => download(`/jobs/${id}/jd-file`, 'jd'),
+  patchJob: (id: string, b: { status?: Job['status'] }) => req(`/jobs/${id}`, send('PATCH', b)),
+  distributeJob: (id: string, b: { member_ids?: string[]; team_ids?: string[] }) => req(`/jobs/${id}/distribute`, send('POST', b)),
+  postJobUpdate: (id: string, text: string) => req(`/jobs/${id}/updates`, send('POST', { text })),
+
+  // AI agent: approvals, mailboxes, rules, notifications
+  aiActions: (status: string, p: PageQ) => req<Page<AiAction>>(`/ai/actions${qs({ status, ...p })}`),
+  approveAction: (id: string, edit?: { subject?: string; body?: string }) => req<AiAction>(`/ai/actions/${id}/approve`, send('POST', edit ?? {})),
+  rejectAction: (id: string, reason = '') => req(`/ai/actions/${id}/reject`, send('POST', { reason })),
+  aiSettings: () => req<AiSettings>('/ai/settings'),
+  putAiSettings: (b: Partial<Omit<AiSettings, 'auto_allowed_kinds'>>) => req<AiSettings>('/ai/settings', send('PUT', b)),
+  mailboxes: () => req<Mailbox[]>('/mailboxes'),
+  mailboxProviders: () => req<{ google: boolean; microsoft: boolean; key_set: boolean }>('/mailboxes/providers'),
+  syncMailbox: (id: string) => req<{ stored: number }>(`/mailboxes/${id}/sync`, send('POST')),
+  connectMailbox: (provider: string) => req<{ url: string }>(`/mailboxes/connect/${provider}`, send('POST')),
+  mailboxCallback: (code: string, state: string) => req<Mailbox>('/mailboxes/callback', send('POST', { code, state })),
+  setMailbox: (id: string, b: Partial<Pick<Mailbox, 'monitor_enabled' | 'send_enabled' | 'auto_send_allowed'>>) => req<Mailbox>(`/mailboxes/${id}`, send('PATCH', b)),
+  disconnectMailbox: (id: string) => req(`/mailboxes/${id}`, send('DELETE')),
+  analyzeCandidate: (id: string) => req<Fit>(`/candidates/${id}/analyze`, send('POST')),
+  parseResume: (id: string) => req(`/candidates/${id}/parse-resume`, send('POST')),
+  draftOutreach: (id: string, template: 'outreach' | 'followup' | 'update', note: string) => req<AiAction>(`/candidates/${id}/outreach`, send('POST', { template, note })),
+  templates: () => req<EmailTemplate[]>('/ai/templates'),
+  putTemplate: (key: string, b: { subject: string; body: string }) => req(`/ai/templates/${key}`, send('PUT', b)),
+  notifications: () => req<Page<Notification> & { unread: number }>('/notifications?limit=30'),
+  readNotifications: () => req('/notifications/read', send('POST')),
   // Tenant Admin (the server rejects everyone else, and only ever shows the caller's own team)
   members: (p: PageQ) => req<Page<Member>>(`/admin/members${qs(p)}`),
   invite: (b: { email: string; name: string; role: Role }) => req<Member & { invite_token: string }>('/admin/members/invite', send('POST', b)),

@@ -24,10 +24,13 @@ async def add_user(tenant_id: str, email: str, role: str = "recruiter", password
     return {"user_id": user["_id"], "membership_id": mid, "email": email, "tenant_id": tenant_id}
 
 
-async def make_tenant(name: str, demo: bool = False) -> str:
+async def make_tenant(name: str, demo: bool = False, scoped: bool = False) -> str:
+    """Tenants default to visibility 'open' so the older isolation tests still see seeded (ownerless) candidates; pass scoped=True to test scoping."""
     tid = (await create_tenant(name))["_id"]
-    if demo:
-        with repo.tenant_context(tid):
+    with repo.tenant_context(tid):
+        if not scoped:
+            await repo.insert("org_settings", {"_id": f"{tid}-settings", "visibility_policy": "open"})
+        if demo:
             await seed()
     return tid
 

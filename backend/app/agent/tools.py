@@ -1,18 +1,18 @@
-"""Agent tools. Each one does a DB write (+ activity log) and returns a short string.
+"""Agent tools. Anything outward-facing or status-changing is PROPOSED through actions.submit (human approval by default); only internal
+bookkeeping (documents, onboarding) is written directly. There is deliberately no tool that approves an action.
 
-Errors are returned as strings (not raised) so the model can read them and recover.
-"Email" is simulated: it's a row in `messages`. Swap the bodies of _email/_notify_hm for
-Gmail/Graph later without touching the graph.
+Errors are returned as strings (not raised) so the model can read them and recover. Tenant/permission errors still raise (fail closed).
 """
 import re
 from datetime import datetime
 
 from langchain_core.tools import tool
 
-from .. import repo
+from fastapi import HTTPException
+
+from .. import access, actions, ai, repo, workflow
 from ..activity import log_activity
-from ..db import new_id, now
-from ..models import STATUSES
+from ..db import new_id, now, ref_of
 
 
 # ---------- helpers ----------
@@ -22,41 +22,26 @@ async def find_candidate(ref: str) -> dict | None:
     ref = (ref or "").strip()
     if not ref:
         return None
-    c = await repo.find_one("candidates", {"ref": ref})  # the agent only ever knows the short per-tenant ref
+    flt = await access.candidate_filter()  # the agent acts as the logged-in user: it only ever sees what they may see
+    c = await repo.find_one("candidates", {"ref": ref, **flt})  # the agent only ever knows the short per-tenant ref
     if c:
         return c
-    matches = await repo.find("candidates", {"name": {"$regex": re.escape(ref), "$options": "i"}}, limit=5)
+    matches = await repo.find("candidates", {"name": {"$regex": re.escape(ref), "$options": "i"}, **flt}, limit=5)
     return matches[0] if len(matches) == 1 else None
 
 
 _log = log_activity
 
 
-async def _message(candidate_id: str, direction: str, to_addr: str, subject: str, body: str) -> None:
-    await repo.insert(
-        "messages",
-        {
-            "_id": await new_id("m"),
-            "candidate_id": candidate_id,
-            "direction": direction,
-            "to_addr": to_addr,
-            "subject": subject,
-            "body": body,
-            "created_at": now(),
-        }
-    )
-
-
-async def _email(c: dict, subject: str, body: str) -> None:
-    await _message(c["_id"], "out", c["email"], subject, body)
-
-
-async def _notify_hm(c: dict, subject: str, body: str) -> str:
-    hm = await repo.get("hiring_managers", c.get("hiring_manager_id"))
-    if not hm:
-        return "no hiring manager assigned"
-    await _message(c["_id"], "internal", hm["email"], subject, body)
-    return hm["name"]
+def _outcome(a: dict | None, what: str) -> str:
+    """Tools never act on their own: they propose, and say so. A tenant rule may let a templated email run straight away."""
+    if not a:
+        return "Already proposed earlier."
+    if a["status"] == "executed":
+        return f"Done: {what}."
+    if a["status"] == "failed":
+        return f"Error: could not do it ({a['error']})."
+    return f"Queued for approval as {ref_of(a['_id'])} ({what}). Nothing has been sent or changed yet; tell the user it needs their approval."
 
 
 def _valid_iso(s: str) -> str | None:
@@ -73,16 +58,24 @@ def _nf(ref: str) -> str:
 
 # ---------- tools ----------
 
+async def _guard(coro) -> str:
+    from .graph import AgentNotConfigured
+    try:
+        return await coro
+    except (HTTPException, AgentNotConfigured) as e:
+        return f"Error: {getattr(e, 'detail', e)}"
+
+
 @tool
 async def list_candidates() -> str:
     """List all candidates with id, name, role, status."""
-    rows = await repo.find("candidates", limit=200)
+    rows = await repo.find("candidates", await access.candidate_filter(), limit=200)
     return "\n".join(f"{c['ref']}: {c['name']} - {c['role']} [{c['status']}]" for c in rows) or "none"
 
 
 @tool
 async def get_candidate(candidate: str) -> str:
-    """Full picture of one candidate: status, documents, interviews, onboarding, recent messages.
+    """Full picture of one candidate: status, documents, interviews, onboarding, recent messages, AI analysis.
     `candidate` is an id like "c1" or a name."""
     c = await find_candidate(candidate)
     if not c:
@@ -97,113 +90,111 @@ async def get_candidate(candidate: str) -> str:
     lines.append("Interviews: " + (", ".join(f"{i['starts_at']} ({i['status']})" for i in ivs) or "none"))
     lines.append("Onboarding: " + (", ".join(f"{o['title']}={'done' if o['done'] else 'todo'}" for o in ob) or "none"))
     lines.append("Recent messages: " + (" | ".join(f"{m['direction']}: {m['subject']}" for m in msgs) or "none"))
+    if c.get("analysis"):
+        lines.append(f"AI analysis: {c['analysis']['score']}/100 {c['analysis']['recommendation']}")
     return "\n".join(lines)
 
 
 @tool
 async def send_email(candidate: str, subject: str, body: str) -> str:
-    """Send an email to a candidate. `candidate` is an id like "c1" or a name."""
+    """Propose a free-form email to a candidate (always needs the recruiter's approval). `candidate` is an id like "c1" or a name."""
     c = await find_candidate(candidate)
     if not c:
         return _nf(candidate)
-    await _email(c, subject, body)
-    await _log(c["_id"], f"Emailed {c['name']}: {subject}")
-    return f"Email sent to {c['name']}."
+    return _outcome(await actions.submit("email.reply", c, {"to": c["email"], "subject": subject, "body": body}), f"email to {c['name']}: {subject}")
+
+
+@tool
+async def draft_outreach(candidate: str, template: str = "outreach", note: str = "") -> str:
+    """Queue an email to a candidate from an approved template. `template` is one of outreach, followup, update; `note` fills the template's {{note}} (e.g. a line about the role)."""
+    c = await find_candidate(candidate)
+    if not c:
+        return _nf(candidate)
+    if template not in ("outreach", "followup", "update"):
+        return "Error: template must be outreach, followup or update."
+    return _outcome(await ai.draft_email(c, template, note), f"{template} email to {c['name']}")
+
+
+@tool
+async def analyze_candidate(candidate: str) -> str:
+    """Score how well a candidate fits their job from the resume and JD (advisory, changes nothing)."""
+    c = await find_candidate(candidate)
+    if not c:
+        return _nf(candidate)
+
+    async def go():
+        f = await ai.analyze(c)
+        return f"{c['name']}: {f['score']}/100, {f['recommendation']}. Strengths: {', '.join(f['strengths']) or 'none'}. Gaps: {', '.join(f['gaps']) or 'none'}."
+    return await _guard(go())
+
+
+@tool
+async def record_client_feedback(candidate: str, text: str, decision: str = "") -> str:
+    """Record what the client said about a candidate. `decision` is approved, rejected, hold or empty. Queues a candidate update and stage move for approval."""
+    c = await find_candidate(candidate)
+    if not c:
+        return _nf(candidate)
+    out = await ai.record_feedback(c, text, decision if decision in ("approved", "rejected", "hold") else None, "agent")
+    return f"Feedback recorded; {len(out)} follow-up action(s) queued for approval."
+
+
+@tool
+async def list_pending_actions() -> str:
+    """List actions waiting for a human to approve."""
+    rows = await repo.find("agent_actions", {"status": "pending", **await actions.action_filter()}, ("created_at", 1), 30)
+    return "\n".join(f"{ref_of(a['_id'])}: {actions.preview(a)}" for a in rows) or "none"
 
 
 @tool
 async def schedule_interview(candidate: str, starts_at: str, duration_min: int = 45) -> str:
-    """Schedule an interview. `starts_at` is local wall-clock ISO like 2026-12-22T14:00.
-    Emails the candidate and notifies the hiring manager, and moves status to 'interview'."""
+    """Propose an interview. `starts_at` is local wall-clock ISO like 2026-12-22T14:00. On approval it emails the candidate, creates the interview and moves the stage to 'interview'."""
     c = await find_candidate(candidate)
     if not c:
         return _nf(candidate)
     when = _valid_iso(starts_at)
     if not when:
         return f"Error: '{starts_at}' is not a valid ISO datetime (use YYYY-MM-DDTHH:MM)."
-    hm = await repo.get("hiring_managers", c.get("hiring_manager_id"))
-    await repo.insert(
-        "interviews",
-        {
-            "_id": await new_id("i"),
-            "candidate_id": c["_id"],
-            "starts_at": when,
-            "duration_min": duration_min,
-            "status": "scheduled",
-            "interviewer_id": hm["_id"] if hm else None,
-            "interviewer": hm["name"] if hm else None,
-            "note": "",
-        },
-    )
-    await repo.update("candidates", {"_id": c["_id"]}, {"status": "interview"})
-    await _email(
-        c,
-        f"Interview invitation - {c['role']}",
-        f"Hi {c['name'].split()[0]},\n\nWe'd like to invite you to an interview on {when.replace('T', ' at ')} "
-        f"({duration_min} min). Please confirm if this works for you.\n\nBest,\nTAG Recruiting",
-    )
-    hm_name = await _notify_hm(c, f"Interview scheduled: {c['name']}", f"{c['name']} ({c['role']}) is scheduled for {when.replace('T', ' ')}.")
-    await _log(c["_id"], f"Scheduled interview for {when.replace('T', ' ')}; notified {hm_name}")
-    return f"Interview scheduled for {c['name']} at {when}. Candidate emailed, hiring manager notified."
+    subject = f"Interview invitation - {c['role']}"
+    body = (f"Hi {c['name'].split()[0]},\n\nWe'd like to invite you to an interview on {when.replace('T', ' at ')} ({duration_min} min). "
+            "Please confirm if this works for you.\n\nBest,\nTAG Recruiting")
+    return _outcome(await actions.submit("interview.schedule", c, {"to": c["email"], "subject": subject, "body": body, "starts_at": when, "duration_min": duration_min}), f"interview with {c['name']} at {when}")
 
 
 @tool
 async def reschedule_interview(candidate: str, new_starts_at: str, reason: str = "") -> str:
-    """Move the candidate's active (scheduled/rescheduled) interview to a new time.
-    `new_starts_at` is local wall-clock ISO like 2026-12-23T11:00."""
+    """Propose moving the candidate's active (scheduled/rescheduled) interview. `new_starts_at` is local wall-clock ISO like 2026-12-23T11:00."""
     c = await find_candidate(candidate)
     if not c:
         return _nf(candidate)
     when = _valid_iso(new_starts_at)
     if not when:
         return f"Error: '{new_starts_at}' is not a valid ISO datetime (use YYYY-MM-DDTHH:MM)."
-    iv = await repo.find_one(
-        "interviews",
-        {"candidate_id": c["_id"], "status": {"$in": ["scheduled", "rescheduled"]}},
-        ("starts_at", -1),
-    )
+    iv = await repo.find_one("interviews", {"candidate_id": c["_id"], "status": {"$in": ["scheduled", "rescheduled"]}}, ("starts_at", -1))
     if not iv:
         return f"Error: {c['name']} has no active interview. Use schedule_interview instead."
-    old = iv["starts_at"]
-    await repo.update("interviews", {"_id": iv["_id"]}, {"starts_at": when, "status": "rescheduled", "note": reason})
-    await _email(
-        c,
-        f"Interview rescheduled - {c['role']}",
-        f"Hi {c['name'].split()[0]},\n\nYour interview has been moved from {old.replace('T', ' ')} to "
-        f"{when.replace('T', ' ')}." + (f" Reason: {reason}." if reason else "") + "\n\nBest,\nTAG Recruiting",
-    )
-    hm_name = await _notify_hm(c, f"Interview rescheduled: {c['name']}", f"Moved from {old.replace('T', ' ')} to {when.replace('T', ' ')}. {reason}")
-    await _log(c["_id"], f"Rescheduled interview {old.replace('T', ' ')} -> {when.replace('T', ' ')}; notified {hm_name}")
-    return f"Interview for {c['name']} moved from {old} to {when}. Candidate emailed, hiring manager notified."
+    body = (f"Hi {c['name'].split()[0]},\n\nYour interview has been moved from {iv['starts_at'].replace('T', ' ')} to {when.replace('T', ' ')}."
+            + (f" Reason: {reason}." if reason else "") + "\n\nBest,\nTAG Recruiting")
+    return _outcome(await actions.submit("interview.reschedule", c, {"to": c["email"], "subject": f"Interview rescheduled - {c['role']}", "body": body,
+                                                                     "starts_at": when, "interview_id": iv["_id"], "reason": reason}), f"move {c['name']}'s interview to {when}")
 
 
 @tool
 async def request_documents(candidate: str, doc_names: list[str]) -> str:
-    """Ask a candidate for documents (creates the requirement if new) and email a follow-up."""
+    """Add the documents to the candidate's checklist and propose an email asking for them."""
     c = await find_candidate(candidate)
     if not c:
         return _nf(candidate)
     if not doc_names:
         return "Error: doc_names is empty."
     for name in doc_names:
-        existing = await repo.find_one(
-            "documents", {"candidate_id": c["_id"], "name": {"$regex": f"^{re.escape(name)}$", "$options": "i"}}
-        )
+        existing = await repo.find_one("documents", {"candidate_id": c["_id"], "name": {"$regex": f"^{re.escape(name)}$", "$options": "i"}})
         if existing:
             await repo.update("documents", {"_id": existing["_id"]}, {"last_requested_at": now()})
         else:
-            await repo.insert(
-                "documents",
-                {"_id": await new_id("d"), "candidate_id": c["_id"], "name": name, "received": False, "last_requested_at": now()},
-            )
+            await repo.insert("documents", {"_id": await new_id("d"), "candidate_id": c["_id"], "name": name, "received": False, "last_requested_at": now()})
     listing = "\n".join(f"- {n}" for n in doc_names)
-    await _email(
-        c,
-        "Documents needed to move forward",
-        f"Hi {c['name'].split()[0]},\n\nCould you please send the following at your earliest convenience?\n{listing}\n\nThanks,\nTAG Recruiting",
-    )
-    await _log(c["_id"], f"Requested documents from {c['name']}: {', '.join(doc_names)}")
-    return f"Requested {', '.join(doc_names)} from {c['name']} by email."
+    body = f"Hi {c['name'].split()[0]},\n\nCould you please send the following at your earliest convenience?\n{listing}\n\nThanks,\nTAG Recruiting"
+    return _outcome(await actions.submit("email.reply", c, {"to": c["email"], "subject": "Documents needed to move forward", "body": body}), f"ask {c['name']} for {', '.join(doc_names)}")
 
 
 @tool
@@ -212,11 +203,7 @@ async def mark_document_received(candidate: str, doc_name: str) -> str:
     c = await find_candidate(candidate)
     if not c:
         return _nf(candidate)
-    d = await repo.find_one_and_update(
-        "documents",
-        {"candidate_id": c["_id"], "name": {"$regex": re.escape(doc_name), "$options": "i"}},
-        {"received": True},
-    )
+    d = await repo.find_one_and_update("documents", {"candidate_id": c["_id"], "name": {"$regex": re.escape(doc_name), "$options": "i"}}, {"received": True})
     if not d:
         return f"Error: no document matching '{doc_name}' for {c['name']}."
     await _log(c["_id"], f"Marked '{d['name']}' received")
@@ -225,26 +212,28 @@ async def mark_document_received(candidate: str, doc_name: str) -> str:
 
 @tool
 async def notify_hiring_manager(candidate: str, subject: str, body: str) -> str:
-    """Send an internal note to the hiring manager responsible for this candidate."""
+    """Propose an email to the client's hiring manager for this candidate (needs approval)."""
     c = await find_candidate(candidate)
     if not c:
         return _nf(candidate)
-    who = await _notify_hm(c, subject, body)
-    await _log(c["_id"], f"Notified hiring manager ({who}): {subject}")
-    return f"Hiring manager notified: {who}."
+    hm = await repo.get("hiring_managers", c.get("hiring_manager_id"))
+    if not hm:
+        return "Error: no hiring manager assigned"
+    return _outcome(await actions.submit("email.reply", c, {"to": hm["email"], "subject": subject, "body": body}), f"email to {hm['name']}: {subject}")
 
 
 @tool
 async def update_candidate_status(candidate: str, status: str) -> str:
-    """Set pipeline status. One of: applied, screening, interview, offer, onboarding, hired, rejected."""
+    """Propose moving the candidate to a pipeline stage by its key (the stage list is in the system prompt). Needs approval."""
     c = await find_candidate(candidate)
     if not c:
         return _nf(candidate)
-    if status not in STATUSES:
-        return f"Error: status must be one of {', '.join(STATUSES)}."
-    await repo.update("candidates", {"_id": c["_id"]}, {"status": status})
-    await _log(c["_id"], f"Status {c['status']} -> {status}")
-    return f"{c['name']} is now '{status}'."
+    keys = await workflow.keys()
+    if status not in keys:
+        return f"Error: status must be one of {', '.join(keys)}."
+    if c["status"] == status:
+        return f"{c['name']} is already '{status}'."
+    return _outcome(await actions.submit("stage.change", c, {"to_stage": status}), f"move {c['name']} to '{status}'")
 
 
 @tool
@@ -280,6 +269,10 @@ TOOLS = [
     list_candidates,
     get_candidate,
     send_email,
+    draft_outreach,
+    analyze_candidate,
+    record_client_feedback,
+    list_pending_actions,
     schedule_interview,
     reschedule_interview,
     request_documents,
