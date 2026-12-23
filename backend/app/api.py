@@ -46,8 +46,12 @@ async def candidate_roles():
 
 @router.get("/candidates")
 async def candidates(p: PageParams = Depends(), status: str | None = None, role: str | None = None, q: str | None = None, job_id: str | None = None):
-    if status:
-        await workflow.require_stage(status)
+    if status:  # inside one job the key must belong to that job's flow; across jobs, to any flow
+        job = await repo.get("jobs", job_id) if job_id else None
+        if job_id and job:
+            await workflow.require_stage(status, job.get("flow_id"))
+        elif status not in [s["key"] for s in await workflow.all_stages()]:
+            raise HTTPException(422, "Unknown stage")
     f: dict = {k: v for k, v in (("status", status), ("role", role), ("job_id", job_id)) if v} | await access.candidate_filter()
     if q:
         f["name"] = {"$regex": re.escape(q), "$options": "i"}
@@ -99,7 +103,7 @@ async def create_candidate(body: CandidateIn):
         "_id": cid, "name": body.name.strip(), "email": email, "role": role, "job_id": job["_id"] if job else None,
         "hiring_manager_id": job["client_contact_id"] if job else body.hiring_manager_id,  # the job's client contact is who we notify
         "phone": body.phone.strip(), "current_company": body.current_company.strip(), "experience_years": body.experience_years,
-        "source": body.source.strip(), "resume_file_id": None, "owner_member_id": owner, "status": (await workflow.keys())[0],
+        "source": body.source.strip(), "resume_file_id": None, "owner_member_id": owner, "status": (await workflow.keys(job.get("flow_id") if job else None))[0],
         "notes": "", "created_at": now(), "stage_changed_at": now(),
     })
     await access.record_assignment("candidate", cid, owner)
@@ -130,10 +134,10 @@ async def candidate_detail(cid: str):
 
 @router.patch("/candidates/{cid}/status")
 async def set_status(cid: str, body: StatusIn):
-    await workflow.require_stage(body.status)
     c = await access.candidate(cid)
     if not c:
         raise HTTPException(404, "Candidate not found")
+    await workflow.require_stage(body.status, await workflow.flow_of(c))
     if c["status"] != body.status:
         await workflow.move_stage(c, body.status)
     return {"ok": True}
@@ -249,9 +253,9 @@ async def interviews(p: PageParams = Depends(), from_: str | None = Query(None, 
     return envelope([{**i, "candidate_name": names.get(i["candidate_id"])} for i in rows], await repo.count("interviews", f), p)
 
 
-async def _run(text: str):
+async def _run(text: str, candidate_id: str | None = None):
     try:
-        return await run_agent(text)
+        return await run_agent(text, candidate_id)
     except AgentNotConfigured as e:
         raise HTTPException(503, str(e))
     except Exception as e:
@@ -260,7 +264,9 @@ async def _run(text: str):
 
 @router.post("/agent/chat")
 async def agent_chat(body: ChatIn):
-    return await _run(body.message)
+    if body.candidate_id and not await access.candidate(body.candidate_id):
+        raise HTTPException(404, "Candidate not found")
+    return await _run(body.message, body.candidate_id)
 
 
 @router.post("/agent/candidate-reply")
@@ -280,7 +286,7 @@ async def candidate_reply(body: CandidateReplyIn):
             "created_at": now(),
         },
     )
-    return await _run(f"[Candidate reply from {c['name']} ({c['ref']})]: {body.message}")
+    return await _run(f"[Candidate reply from {c['name']} ({c['ref']})]: {body.message}", c["_id"])
 
 
 @router.post("/candidates/{cid}/assign")

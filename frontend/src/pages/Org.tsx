@@ -8,7 +8,7 @@ import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { api, type Stage, type StageKind, type Visibility } from '@/lib/api'
+import { api, type Visibility } from '@/lib/api'
 import { useStages } from '@/lib/stages'
 import { useCan } from '@/lib/auth'
 
@@ -139,7 +139,6 @@ export default function Org() {
         </Card>
       </section>
 
-      {admin && <WorkflowEditor />}
 
       {workload && (
         <section>
@@ -172,49 +171,5 @@ export default function Org() {
         </section>
       )}
     </div>
-  )
-}
-
-const KINDS: { v: StageKind; l: string }[] = [{ v: 'active', l: 'In progress' }, { v: 'won', l: 'Won (joined)' }, { v: 'lost', l: 'Lost (rejected)' }]
-const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')
-
-/** Admins edit the company's pipeline stages. Keys are fixed once saved; a stage that candidates are in can't be removed (the server says which). */
-function WorkflowEditor() {
-  const qc = useQueryClient()
-  const saved = useStages().stages
-  const [draft, setDraft] = useState<Stage[] | null>(null)
-  const rows = draft ?? saved
-  const isSaved = (k: string) => saved.some((s) => s.key === k)
-  const save = useMutation({
-    mutationFn: () => api.setWorkflow(rows),
-    onSuccess: () => { setDraft(null); qc.invalidateQueries({ queryKey: ['workflow'] }); toast.success('Pipeline stages saved') },
-    onError: (e: Error) => toast.error(e.message),
-  })
-  const edit = (i: number, patch: Partial<Stage>) => setDraft(rows.map((s, j) => (j === i ? { ...s, ...patch } : s)))
-  const move = (i: number, d: -1 | 1) => { const r = [...rows]; [r[i], r[i + d]] = [r[i + d], r[i]]; setDraft(r) }
-  return (
-    <section>
-      <h2 className="mb-2 font-medium">Pipeline stages</h2>
-      <Card className="space-y-2 p-4">
-        {rows.map((s, i) => (
-          <div key={s.key} className="flex items-center gap-2">
-            <Input className="w-56" aria-label="Stage name" value={s.label} onChange={(e) => edit(i, { label: e.target.value, ...(isSaved(s.key) ? {} : { key: slug(e.target.value) }) })} />
-            <Select value={s.kind} onValueChange={(v) => v && edit(i, { kind: v as StageKind })}>
-              <SelectTrigger className="w-44" aria-label="Stage type"><SelectValue>{KINDS.find((k) => k.v === s.kind)?.l}</SelectValue></SelectTrigger>
-              <SelectContent>{KINDS.map((k) => <SelectItem key={k.v} value={k.v}>{k.l}</SelectItem>)}</SelectContent>
-            </Select>
-            <Button variant="ghost" size="sm" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up">↑</Button>
-            <Button variant="ghost" size="sm" disabled={i === rows.length - 1} onClick={() => move(i, 1)} aria-label="Move down">↓</Button>
-            <Button variant="ghost" size="sm" aria-label="Remove stage" onClick={() => setDraft(rows.filter((_, j) => j !== i))}><X /></Button>
-          </div>
-        ))}
-        <div className="flex gap-2">
-          <Button variant="outline" onClick={() => setDraft([...rows, { key: '', label: '', kind: 'active' }])}><Plus /> Add stage</Button>
-          <Button disabled={!draft || save.isPending || rows.some((s) => !s.key || !s.label.trim())} onClick={() => save.mutate()}>Save stages</Button>
-          {draft && <Button variant="ghost" onClick={() => setDraft(null)}>Discard</Button>}
-        </div>
-        <p className="text-xs text-muted-foreground">The first stage is where new candidates start. You need at least one Won and one Lost stage. Candidates can move between any stages.</p>
-      </Card>
-    </section>
   )
 }

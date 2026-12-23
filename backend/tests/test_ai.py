@@ -176,7 +176,7 @@ async def sync(w):
 
 
 async def test_inbound_reply_is_matched_stored_and_acted_on(client, w, fake, llm):
-    llm["Reply"] = inbound.Reply(intent="interested", summary="Wants to proceed", notice_period="30 days", current_location="Pune")
+    llm["Reply"] = inbound.Reply(intent="interested", summary="Wants to proceed", notice_period="30 days", current_location="Pune", exit_met=True, next_stage="screening")
     fake.inbox = [reply(files=["cara_resume.pdf"]), reply(frm="stranger@nowhere.com", mid="g2"), reply(mid="g1")]
     assert await sync(w) == 1 and await sync(w) == 0  # a stranger's mail is dropped; the same mail twice is stored once
     with ctx(w["tid"], w["rec"]):
@@ -191,6 +191,35 @@ async def test_inbound_reply_is_matched_stored_and_acted_on(client, w, fake, llm
         fwd = next(a for a in await repo.find("agent_actions", {}) if a["kind"] == "email.forward")
         assert fwd["payload"]["to"] == "mgr@a.com" and fwd["payload"]["attachment_file_ids"]
     assert fake.outbox == []
+
+
+async def kinds_of(w):
+    with ctx(w["tid"], w["rec"]):
+        return sorted(a["kind"] for a in await repo.find("agent_actions", {}))
+
+
+async def test_inbound_stage_move_follows_the_flow_not_the_model(client, w, fake, llm):
+    """The model proposes a stage; code only queues it if the candidate's own flow allows it from the current stage."""
+    llm["Reply"] = inbound.Reply(intent="interested", summary="ok", exit_met=True, next_stage="offer")  # applied -> offer skips stages
+    fake.inbox = [reply(mid="s1")]
+    await sync(w)
+    assert "stage.change" not in await kinds_of(w)
+    llm["Reply"] = inbound.Reply(intent="interested", summary="ok", exit_met=False, next_stage="screening")  # criteria not met: no move
+    fake.inbox = [reply(mid="s2")]
+    await sync(w)
+    assert "stage.change" not in await kinds_of(w)
+
+
+async def test_inbound_asks_for_what_the_stage_still_needs(client, w, fake, llm):
+    llm["Reply"] = inbound.Reply(intent="other", summary="vague", exit_met=False, draft_reply="Could you share your notice period and expected CTC?")
+    fake.inbox = [reply(mid="q1")]
+    await sync(w)
+    assert await kinds_of(w) == ["email.reply"]  # a proposal only; nothing sent
+    assert fake.outbox == []
+    llm["Reply"] = inbound.Reply(intent="not_interested", summary="no thanks", draft_reply="Thanks anyway")
+    fake.inbox = [reply(mid="q2")]
+    await sync(w)
+    assert await kinds_of(w) == ["email.reply", "stage.change"]  # a decline moves to the lost stage and is not answered with another question
 
 
 async def test_forward_with_resume_is_sent_once_approved(client, w, fake, llm):

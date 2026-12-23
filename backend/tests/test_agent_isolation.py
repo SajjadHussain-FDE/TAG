@@ -85,22 +85,22 @@ async def test_scripted_model_through_the_real_graph_cannot_reach_other_tenant(c
 async def test_agent_context_reaches_tools_and_is_attributed(client, world, monkeypatch):
     """Positive control: the same path DOES work for the caller's own tenant, so the denials above are real, not a broken harness."""
     w = world
-    llm = ScriptedLLM([("update_candidate_status", {"candidate": "c1", "status": "offer"})])  # ONE instance: it holds the script
+    llm = ScriptedLLM([("update_candidate_status", {"candidate": "c1", "status": "rejected"})])  # ONE instance: it holds the script
     monkeypatch.setattr(graph, "_llm", lambda: llm)
     r = await client.post("/api/agent/chat", headers=w["H"], json={"message": "move c1"})
     assert r.status_code == 200 and "Queued for approval" in r.json()["actions"][0]["result"]  # the agent proposes; it never changes a stage itself
     with repo.tenant_context(w["a"]):
-        assert (await repo.find_one("candidates", {"ref": "c1"}))["status"] != "offer"
+        assert (await repo.find_one("candidates", {"ref": "c1"}))["status"] != "rejected"
     aid = (await client.get("/api/ai/actions", headers=w["H"])).json()["items"][0]["id"]
     assert (await client.post(f"/api/ai/actions/{aid}/approve", headers=w["H"])).json()["status"] == "executed"
     with repo.tenant_context(w["a"]):
         c1 = await repo.find_one("candidates", {"ref": "c1"})
-        assert c1["status"] == "offer"
+        assert c1["status"] == "rejected"
         act = await repo.find("agent_actions", {"candidate_id": c1["_id"]})
         hist = await repo.find("activities", {"candidate_id": c1["_id"], "type": "stage"})
     assert act[0]["created_by"] == w["ua"]["user_id"] and act[0]["decided_by"] == w["ua"]["user_id"] and hist[0]["actor_id"] == w["ua"]["user_id"]
     with repo.tenant_context(w["b"]):
-        assert (await repo.find_one("candidates", {"ref": "c1"}))["status"] != "offer"  # B's c1 is a different candidate
+        assert (await repo.find_one("candidates", {"ref": "c1"}))["status"] != "rejected"  # B's c1 is a different candidate
 
 
 async def test_system_prompt_roster_is_tenant_scoped(client, world, monkeypatch):

@@ -1,7 +1,10 @@
 // Pipeline stages are per-company data (GET /workflow); a candidate's status is a stage key.
 export type Status = string
 export type StageKind = 'active' | 'won' | 'lost'
-export interface Stage { key: string; label: string; kind: StageKind }
+/** `goal`/`exit`/`actions`/`next` tell the AI agent how to work the step; all optional (no `actions` = every tool allowed, no `next` = the following step). */
+export interface Stage { key: string; label: string; kind: StageKind; goal?: string; exit?: string; actions?: string[]; next?: string[] }
+/** A saved hiring flow. `default` is the company default; `clients`/`jobs` count where it is used. */
+export interface Flow { id: string; name: string; stages: Stage[]; clients: number; jobs: number }
 export type Role = 'tenant_admin' | 'manager' | 'recruiter'
 export const ROLES: { value: Role; label: string }[] = [
   { value: 'tenant_admin', label: 'Tenant admin' },
@@ -44,20 +47,16 @@ export interface WorkloadRow { member_id: string; name: string; role: Role; cand
 export interface Workload { members: WorkloadRow[]; unassigned: Record<string, number> }
 export type Visibility = 'scoped' | 'open'
 export interface Job {
-  id: string; title: string; jd_text: string; client_name: string; client_id?: string | null; client_contact_id: string | null; jd_file_id?: string | null
+  id: string; title: string; jd_text: string; client_name: string; client_id?: string | null; client_contact_id: string | null; jd_file_id?: string | null; flow_id?: string | null
   status: 'open' | 'on_hold' | 'closed'; owner_member_id: string; created_at: string; by_stage?: Record<string, number>
 }
-export interface Client { id: string; name: string; industry: string; notes: string; status: 'active' | 'inactive'; contacts: HiringManager[]; jobs: number }
-export interface Task {
-  id: string; title: string; due_at: string; status: 'open' | 'done'; candidate_id: string | null; job_id: string | null
-  assignee_member_id: string; assignee_name: string | null; candidate_name: string | null
-}
-export interface PipelineCard { id: string; name: string; role: string; job_id: string | null; owner_member_id: string | null; status: string; stage_changed_at: string | null }
-export interface Pipeline { stages: (Stage & { count: number; candidates: PipelineCard[] })[]; total: number; truncated: boolean }
+export interface Client { id: string; name: string; industry: string; notes: string; status: 'active' | 'inactive'; contacts: HiringManager[]; jobs: number; default_flow_id?: string | null }
 export interface Dashboard {
   candidates: { total: number; by_stage: Record<string, number> }
-  jobs: { id: string; title: string; client_name: string; status: string; by_stage: Record<string, number>; total: number }[]
-  pending: { overdue_tasks: number; tasks_due_soon: number; interviews_awaiting_feedback: number; unassigned_candidates: number }
+  jobs: { id: string; title: string; client_name: string; status: string; by_stage: Record<string, number>; total: number; interviews: number; owner_member_id: string; created_at: string; flow_id: string | null }[]
+  interviews: { upcoming: number; week: { id: string; starts_at: string; duration_min: number; round: string; mode: string; candidate_id: string; candidate_name: string; role: string }[] }
+  /** Candidates still in progress, with their position (step of steps) in their own job's flow. */
+  applicants: { id: string; name: string; role: string; client_name: string; status: string; stage_label: string; step: number; steps: number; stage_changed_at: string | null }[]
 }
 export interface JobDetail extends Job {
   distributions: { id: string; member_id: string | null; team_id: string | null }[]
@@ -167,20 +166,21 @@ export const api = {
 
   workflow: () => req<{ stages: Stage[] }>('/workflow'),
   setWorkflow: (stages: Stage[]) => req('/workflow', send('PUT', { stages })),
-  pipeline: (job_id?: string) => req<Pipeline>(`/pipeline${qs({ job_id })}`),
+  flows: () => req<Flow[]>('/workflow/flows'),
+  createFlow: (name: string, stages: Stage[]) => req<{ id: string }>('/workflow/flows', send('POST', { name, stages })),
+  saveFlow: (id: string, name: string, stages: Stage[]) => req(`/workflow/flows/${id}`, send('PUT', { name, stages })),
+  deleteFlow: (id: string) => req(`/workflow/flows/${id}`, send('DELETE')),
   dashboard: () => req<Dashboard>('/dashboard'),
   clients: () => req<Client[]>('/clients'),
-  createClient: (b: { name: string; industry: string }) => req<Client>('/clients', send('POST', b)),
+  createClient: (b: { name: string; industry: string; default_flow_id?: string }) => req<Client>('/clients', send('POST', b)),
+  patchClient: (id: string, b: { default_flow_id: string }) => req(`/clients/${id}`, send('PATCH', b)),
   addContact: (id: string, b: { name: string; email: string }) => req(`/clients/${id}/contacts`, send('POST', b)),
-  tasks: (p: PageQ & { status?: 'open' | 'done' | 'all'; mine?: boolean; overdue?: boolean }) => req<Page<Task>>(`/tasks${qs({ ...p, mine: p.mine ? 'true' : undefined, overdue: p.overdue ? 'true' : undefined })}`),
-  createTask: (b: { title: string; due_at: string; candidate_id?: string | null; assignee_member_id?: string | null }) => req('/tasks', send('POST', b)),
-  setTask: (id: string, status: 'open' | 'done') => req(`/tasks/${id}`, send('PATCH', { status })),
   setStatus: (id: string, status: Status) => req(`/candidates/${id}/status`, send('PATCH', { status })),
   setDoc: (id: string, received: boolean) => req(`/documents/${id}`, send('PATCH', { received })),
   setOnboarding: (id: string, done: boolean) => req(`/onboarding/${id}`, send('PATCH', { done })),
   interviews: (p: PageQ & { from?: string; to?: string }) => req<Page<Interview>>(`/interviews${qs(p)}`),
   messages: (p: PageQ) => req<Page<Message>>(`/messages${qs(p)}`),
-  chat: (message: string) => req<AgentReply>('/agent/chat', send('POST', { message })),
+  chat: (message: string, candidate_id?: string) => req<AgentReply>('/agent/chat', send('POST', { message, candidate_id })),
   candidateReply: (candidate_id: string, message: string) =>
     req<AgentReply>('/agent/candidate-reply', send('POST', { candidate_id, message })),
 
@@ -200,10 +200,10 @@ export const api = {
 
   jobs: (p: PageQ) => req<Page<Job>>(`/jobs${qs(p)}`),
   job: (id: string) => req<JobDetail>(`/jobs/${id}`),
-  createJob: (b: { title: string; jd_text: string; client_id: string | null; client_contact_id: string | null }) => req<Job>('/jobs', send('POST', b)),
+  createJob: (b: { title: string; jd_text: string; client_id: string | null; client_contact_id: string | null; flow_id?: string }) => req<Job>('/jobs', send('POST', b)),
   uploadJd: (id: string, file: File) => upload(`/jobs/${id}/jd-file`, file),
   downloadJd: (id: string) => download(`/jobs/${id}/jd-file`, 'jd'),
-  patchJob: (id: string, b: { status?: Job['status'] }) => req(`/jobs/${id}`, send('PATCH', b)),
+  patchJob: (id: string, b: { status?: Job['status']; flow_id?: string; remap?: Record<string, string> }) => req(`/jobs/${id}`, send('PATCH', b)),
   distributeJob: (id: string, b: { member_ids?: string[]; team_ids?: string[] }) => req(`/jobs/${id}/distribute`, send('POST', b)),
   postJobUpdate: (id: string, text: string) => req(`/jobs/${id}/updates`, send('POST', { text })),
 

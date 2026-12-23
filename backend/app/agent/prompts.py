@@ -13,8 +13,12 @@ Pipeline stages (key = label): {stages}
 
 Candidates (id: name - role [stage key]):
 {candidates}
-
+{focus}
 Rules:
+- Every candidate follows a hiring flow. Work the candidate's CURRENT stage: pursue its goal, use only the tools it allows, and judge the
+  candidate's messages against its "Done when" criteria. Propose a stage move only when those criteria are clearly met, and only to an allowed
+  next stage; never skip stages. If they are not met, ask the candidate for what is missing (one short, specific question) or tell the recruiter.
+- A candidate who clearly declines should be moved to the rejected/lost stage; if the message is ambiguous, ask rather than assume.
 - Refer to candidates by id (e.g. c1) in tool calls.
 - If a candidate asks to change an interview time, call reschedule_interview.
 - If the request is ambiguous (unknown person, missing time), ask a short clarifying question instead of guessing.
@@ -23,6 +27,8 @@ Rules:
 - After acting, reply with one or two short sentences summarising what you did."""
 
 
-def build_system(candidates_text: str, stages_text: str = "") -> str:
+def build_system(candidates_text: str, stages_text: str = "", focus_text: str = "") -> str:
     n = datetime.now()
-    return SYSTEM.format(today=n.strftime("%Y-%m-%d"), weekday=n.strftime("%A"), candidates=candidates_text or "none", stages=stages_text)
+    focus = f"\nThe candidate you are working on right now (their own flow and stage rules; follow these):\n{focus_text}\n" if focus_text else ""
+    return SYSTEM.format(today=n.strftime("%Y-%m-%d"), weekday=n.strftime("%A"), candidates=candidates_text or "none",
+                         stages=stages_text or "see the candidate's flow below", focus=focus)

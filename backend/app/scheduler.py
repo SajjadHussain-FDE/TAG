@@ -5,7 +5,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta
 
-from . import actions, repo
+from . import actions, repo, workflow
 from .config import settings
 from .db import now
 from .inbound import sync_mailbox
@@ -20,17 +20,12 @@ async def followups() -> None:
     t = await actions.template("followup")
     for m in await repo.find("messages", stale, limit=200):
         c = await repo.get("candidates", m["candidate_id"])
-        kind = next((x["kind"] for x in await _stages() if x["key"] == c["status"]), "active") if c else None
+        kind = next((x["kind"] for x in await workflow.stages(await workflow.flow_of(c)) if x["key"] == c["status"]), "active") if c else None
         if not c or kind != "active":
             continue
         subject, body = actions.render(t, name=c["name"].split()[0], role=c["role"], recruiter="")  # the owner's name is added by signing in the template if wanted
         await actions.submit("email.followup", c, {"to": c["email"], "subject": subject, "body": body, "thread_id": m.get("thread_id"), "step": m["followup_step"] + 1},
                              template="followup", key=f"followup:{m['_id']}", source="scheduler")
-
-
-async def _stages() -> list[dict]:
-    from . import workflow
-    return await workflow.stages()
 
 
 async def reminders() -> None:

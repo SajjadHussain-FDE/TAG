@@ -72,6 +72,7 @@ class InterviewPatch(BaseModel):
 
 class ChatIn(BaseModel):
     message: str
+    candidate_id: str | None = None  # set from a candidate's page: the agent then works that candidate's flow and stage
 
 
 class CandidateReplyIn(BaseModel):

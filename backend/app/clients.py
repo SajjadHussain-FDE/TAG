@@ -5,7 +5,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from . import repo
+from . import repo, workflow
 from .activity import audit
 from .auth import require_cap
 from .db import new_id, now, ser
@@ -17,6 +17,7 @@ class ClientIn(BaseModel):
     name: str
     industry: str = ""
     notes: str = ""
+    default_flow_id: str | None = None  # a saved flow; its new jobs start on it
 
 
 class ClientPatch(BaseModel):
@@ -24,6 +25,7 @@ class ClientPatch(BaseModel):
     industry: str | None = None
     notes: str | None = None
     status: Literal["active", "inactive"] | None = None
+    default_flow_id: str | None = None  # "default" = company default
 
 
 class ContactIn(BaseModel):
@@ -59,7 +61,8 @@ async def create_client(body: ClientIn):
     if await _taken(name):
         raise HTTPException(409, "A client with that name already exists")
     cid = await new_id("cl")
-    await repo.insert("clients", {"_id": cid, "name": name, "industry": body.industry.strip(), "notes": body.notes, "status": "active", "created_at": now()})
+    await repo.insert("clients", {"_id": cid, "name": name, "industry": body.industry.strip(), "notes": body.notes, "status": "active", "created_at": now(),
+                                  "default_flow_id": await workflow.ref(body.default_flow_id)})
     await audit("client.create", "client", cid, {"name": name})
     return ser(await repo.get("clients", cid))
 
@@ -68,6 +71,8 @@ async def create_client(body: ClientIn):
 async def patch_client(cid: str, body: ClientPatch):
     await _client(cid)
     fields = body.model_dump(exclude_none=True)
+    if "default_flow_id" in fields:
+        fields["default_flow_id"] = await workflow.ref(fields["default_flow_id"])
     if "name" in fields:
         fields["name"] = fields["name"].strip()
         if not fields["name"]:

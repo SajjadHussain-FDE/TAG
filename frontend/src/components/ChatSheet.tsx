@@ -24,7 +24,7 @@ export function ChatSheet({ open, onOpenChange }: { open: boolean; onOpenChange:
   const bottom = useRef<HTMLDivElement>(null)
 
   const chat = useMutation({
-    mutationFn: api.chat,
+    mutationFn: (message: string) => api.chat(message),
     onSuccess: (r) => {
       setTurns((t) => [...t, { role: 'agent', text: r.reply, actions: r.actions }])
       qc.invalidateQueries() // agent may have changed anything

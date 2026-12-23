@@ -187,7 +187,7 @@ async def _send(a: dict, extra: list | None = None) -> str:
 
 async def _stage(a: dict) -> str:
     c = await repo.get("candidates", a["candidate_id"])
-    if a["payload"]["to_stage"] not in await workflow.keys():
+    if a["payload"]["to_stage"] not in await workflow.keys(await workflow.flow_of(c)):
         raise RuntimeError("That stage no longer exists")
     await workflow.move_stage(c, a["payload"]["to_stage"])
     return f"moved to {a['payload']['to_stage']}"
@@ -208,7 +208,7 @@ async def _interview(a: dict) -> str:
         iid, minutes, seq = await new_id("i"), p.get("duration_min", 45), 0
         await repo.insert("interviews", {"_id": iid, "candidate_id": c["_id"], "starts_at": p["starts_at"], "duration_min": minutes, "status": "scheduled", "round": "", "mode": "video",
                                          "interviewer_id": hm["_id"] if hm else None, "interviewer": hm["name"] if hm else None, "note": "", "result": None, "feedback": ""})
-        if c["status"] != "interview" and "interview" in await workflow.keys():
+        if c["status"] != "interview" and "interview" in await workflow.keys(await workflow.flow_of(c)):
             await workflow.move_stage(c, "interview")
     invite = ics(iid, p["starts_at"], minutes, f"Interview - {c['role']}", mb["address"] if mb else "", c["email"], seq)
     return await _send(a, [("interview.ics", invite)])

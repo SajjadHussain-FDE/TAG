@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router-dom'
-import { ArrowLeft, Download, Upload } from 'lucide-react'
+import { ArrowLeft, Check, Download, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import { MessageList } from '@/components/MessageList'
 import { StatusBadge } from '@/components/StatusBadge'
@@ -13,12 +13,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
-import { api, fmtWhen, type Interview, type Status } from '@/lib/api'
+import { api, fmtWhen, type Interview, type Stage, type Status } from '@/lib/api'
 import { useStages } from '@/lib/stages'
 
 export default function CandidateDetail() {
   const { id = '' } = useParams()
-  const { stages } = useStages()
+  const { of, flows } = useStages()
   const qc = useQueryClient()
   const { data: c, isLoading, error } = useQuery({ queryKey: ['candidate', id], queryFn: () => api.candidate(id) })
   const [reply, setReply] = useState('')
@@ -47,37 +47,49 @@ export default function CandidateDetail() {
 
   return (
     <div className="mx-auto max-w-5xl">
-      <Link to="/candidates" className="mb-3 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" /> Candidates</Link>
-      <div className="mb-4 flex flex-wrap items-center gap-3">
-        <div>
-          <h1 className="text-xl font-semibold">{c.name}</h1>
-          <p className="text-sm text-muted-foreground">
-            {c.role}{c.job?.client_name ? ` · ${c.job.client_name}` : ''}{c.hiring_manager ? ` · contact: ${c.hiring_manager.name}` : ''}
-          </p>
-          <p className="text-sm text-muted-foreground">
-            {[c.email, c.phone, c.current_company, c.experience_years != null ? `${c.experience_years} yrs` : '', c.source ? `via ${c.source}` : ''].filter(Boolean).join(' · ')}
-          </p>
+      <Link to="/" className="mb-3 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" /> Dashboard</Link>
+      <Card className="mb-4 gap-5 rounded-2xl p-6 shadow-sm">
+        <div className="flex flex-wrap items-start gap-4">
+          <span className="grid size-14 shrink-0 place-items-center rounded-full bg-primary/10 text-lg font-semibold text-primary">{c.name.split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase()).join('')}</span>
+          <div className="min-w-0 flex-1">
+            <h1 className="text-2xl font-semibold">{c.name}</h1>
+            <p className="text-muted-foreground">{c.role}{c.job?.client_name ? ` at ${c.job.client_name}` : ''}</p>
+            <p className="text-sm text-muted-foreground">{[c.email, c.phone].filter(Boolean).join(' · ')}</p>
+          </div>
+          <div className="flex items-center gap-2 text-sm">
+            <StatusBadge status={c.status} />
+            {c.resume_file_id
+              ? <Button variant="outline" size="sm" onClick={() => api.downloadResume(id).catch(onError)}><Download /> Resume</Button>
+              : <span className="text-muted-foreground">No resume</span>}
+            <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-xs hover:bg-muted">
+              <Upload className="size-3.5" /> {c.resume_file_id ? 'Replace' : 'Upload'}
+              <input type="file" className="sr-only" accept=".pdf,.doc,.docx,.txt,.rtf" aria-label="Upload resume"
+                onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadResume.mutate(f); e.target.value = '' }} />
+            </label>
+          </div>
         </div>
-        <div className="ml-auto flex items-center gap-2">
-          <StatusBadge status={c.status} />
-          <Select value={c.status} onValueChange={(v) => v && setStatus.mutate(v as Status)}>
-            <SelectTrigger className="w-44" aria-label="Move to stage"><SelectValue>{stages.find((x) => x.key === c.status)?.label ?? c.status}</SelectValue></SelectTrigger>
-            <SelectContent>{stages.map((x) => <SelectItem key={x.key} value={x.key}>{x.label}</SelectItem>)}</SelectContent>
-          </Select>
-        </div>
-      </div>
 
-      <div className="mb-4 flex flex-wrap items-center gap-2 text-sm">
-        <span className="font-medium">Resume:</span>
-        {c.resume_file_id
-          ? <Button variant="outline" size="sm" onClick={() => api.downloadResume(id).catch(onError)}><Download /> Download</Button>
-          : <span className="text-muted-foreground">none yet</span>}
-        <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-xs hover:bg-muted">
-          <Upload className="size-3.5" /> {c.resume_file_id ? 'Replace' : 'Upload'}
-          <input type="file" className="sr-only" accept=".pdf,.doc,.docx,.txt,.rtf" aria-label="Upload resume"
-            onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadResume.mutate(f); e.target.value = '' }} />
-        </label>
-      </div>
+        <div>
+          <h2 className="mb-1 text-sm font-medium">Summary</h2>
+          <p className="text-sm text-muted-foreground">
+            {c.parsed_profile?.summary || c.analysis?.summary || 'No summary yet. Upload a resume, then use “Parse resume” under AI assistant to generate one.'}
+          </p>
+        </div>
+
+        <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
+          {[
+            ['Role', c.role], ['Client', c.job?.client_name], ['Current company', c.current_company],
+            ['Experience', c.experience_years != null ? `${c.experience_years} years` : ''], ['Source', c.source], ['Client contact', c.hiring_manager?.name],
+          ].map(([k, v]) => (
+            <div key={k}><dt className="text-xs text-muted-foreground">{k}</dt><dd className="font-medium">{v || '—'}</dd></div>
+          ))}
+        </dl>
+
+        <div>
+          <h2 className="mb-2 text-sm font-medium">Progress in {flows.find((f) => f.id === (c.job?.flow_id ?? 'default'))?.name ?? 'the hiring flow'}</h2>
+          <FlowProgress stages={of(c.job?.flow_id)} current={c.status} onMove={(key) => setStatus.mutate(key)} busy={setStatus.isPending} />
+        </div>
+      </Card>
 
       <Card className="mb-4">
         <CardHeader><CardTitle>AI assistant</CardTitle></CardHeader>
@@ -103,7 +115,6 @@ export default function CandidateDetail() {
         <TabsList>
           <TabsTrigger value="interviews">Interviews</TabsTrigger>
           <TabsTrigger value="feedback">Client feedback</TabsTrigger>
-          <TabsTrigger value="tasks">Tasks</TabsTrigger>
           <TabsTrigger value="checklists">Checklists</TabsTrigger>
           <TabsTrigger value="messages">Messages</TabsTrigger>
           <TabsTrigger value="activity">History</TabsTrigger>
@@ -161,8 +172,6 @@ export default function CandidateDetail() {
             </CardContent>
           </Card>
         </TabsContent>
-
-        <TabsContent value="tasks" className="mt-4"><CandidateTasks id={id} onDone={refresh} /></TabsContent>
 
         <TabsContent value="messages" className="mt-4 grid gap-4">
           <Card>
@@ -276,30 +285,31 @@ function FeedbackForm({ id, onDone }: { id: string; onDone: () => void }) {
   )
 }
 
-function CandidateTasks({ id, onDone }: { id: string; onDone: () => void }) {
-  const [title, setTitle] = useState('')
-  const [due, setDue] = useState('')
-  const tasks = useQuery({ queryKey: ['tasks', 'candidate'], queryFn: () => api.tasks({ status: 'all', limit: 200 }) }).data?.items.filter((t) => t.candidate_id === id) ?? []
-  const onError = (e: Error) => toast.error(e.message)
-  const add = useMutation({ mutationFn: () => api.createTask({ title, due_at: due, candidate_id: id }), onSuccess: () => { setTitle(''); setDue(''); onDone() }, onError })
-  const toggle = useMutation({ mutationFn: (t: { id: string; status: 'open' | 'done' }) => api.setTask(t.id, t.status), onSuccess: onDone, onError })
+/** The job's flow as a row of steps: done steps ticked, the current one filled, the rest open. Click a step to move the candidate there. */
+function FlowProgress({ stages, current, onMove, busy }: { stages: Stage[]; current: string; onMove: (key: string) => void; busy: boolean }) {
+  const path = stages.filter((s) => s.kind !== 'lost')
+  const lost = stages.filter((s) => s.kind === 'lost')
+  const at = path.findIndex((s) => s.key === current)
   return (
-    <Card>
-      <CardContent className="flex flex-col gap-3">
-        <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); if (title.trim() && due) add.mutate() }}>
-          <Input className="w-72" placeholder="Follow-up (e.g. Chase documents)" aria-label="Task title" value={title} onChange={(e) => setTitle(e.target.value)} />
-          <Input className="w-52" type="datetime-local" aria-label="Due" value={due} onChange={(e) => setDue(e.target.value)} />
-          <Button type="submit" variant="outline" disabled={!title.trim() || !due}>Add task</Button>
-        </form>
-        {tasks.length === 0 && <p className="text-sm text-muted-foreground">No follow-ups for this candidate.</p>}
-        {tasks.map((t) => (
-          <label key={t.id} className="flex items-center gap-2 text-sm">
-            <Checkbox checked={t.status === 'done'} onCheckedChange={(v) => toggle.mutate({ id: t.id, status: v ? 'done' : 'open' })} />
-            <span className={t.status === 'done' ? 'text-muted-foreground line-through' : ''}>{t.title}</span>
-            <span className="ml-auto text-xs text-muted-foreground">{fmtWhen(t.due_at)} · {t.assignee_name}</span>
-          </label>
-        ))}
-      </CardContent>
-    </Card>
+    <div className="flex flex-wrap items-center gap-y-2">
+      <ol className="flex flex-wrap items-center gap-y-2">
+        {path.map((s, i) => {
+          const state = at === -1 ? 'todo' : i < at ? 'done' : i === at ? 'now' : 'todo'
+          return (
+            <li key={s.key} className="flex items-center">
+              {i > 0 && <span className={`mx-1 h-0.5 w-4 sm:w-6 ${state === 'todo' ? 'bg-muted' : 'bg-primary'}`} />}
+              <button disabled={busy} onClick={() => state !== 'now' && onMove(s.key)} aria-current={state === 'now' ? 'step' : undefined} title={state === 'now' ? 'Current step' : `Move to ${s.label}`}
+                className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs ${state === 'now' ? 'border-primary bg-primary font-medium text-primary-foreground' : state === 'done' ? 'border-primary/30 bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted'}`}>
+                {state === 'done' && <Check className="size-3" />}{s.label}
+              </button>
+            </li>
+          )
+        })}
+      </ol>
+      {lost.map((s) => (
+        <button key={s.key} disabled={busy} onClick={() => current !== s.key && onMove(s.key)} aria-current={current === s.key ? 'step' : undefined}
+          className={`ml-4 rounded-full border px-3 py-1 text-xs ${current === s.key ? 'border-red-600 bg-red-600 font-medium text-white' : 'border-red-200 text-red-700 hover:bg-red-50'}`}>{s.label}</button>
+      ))}
+    </div>
   )
 }

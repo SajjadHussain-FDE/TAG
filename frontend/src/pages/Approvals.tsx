@@ -7,6 +7,7 @@ import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { api, fmtWhen, type AiAction } from '@/lib/api'
+import { kindLabel } from '@/lib/labels'
 
 const STATUSES = ['pending', 'executed', 'failed', 'rejected'] as const
 
@@ -24,7 +25,7 @@ function ActionCard({ a }: { a: AiAction }) {
   return (
     <Card className="space-y-2 p-4">
       <div className="flex items-baseline justify-between gap-2 text-sm">
-        <div><span className="font-medium">{a.kind}</span>{a.candidate_name && <> · <Link className="underline" to={`/candidates/${a.candidate_id}`}>{a.candidate_name}</Link></>}</div>
+        <div><span className="font-medium">{kindLabel(a.kind)}</span>{a.candidate_name && <> · <Link className="underline" to={`/candidates/${a.candidate_id}`}>{a.candidate_name}</Link></>}</div>
         <span className="text-muted-foreground">{a.source} · {fmtWhen(a.created_at)}</span>
       </div>
       {isEmail && a.payload.to && <div className="text-sm text-muted-foreground">To: {a.payload.to}</div>}

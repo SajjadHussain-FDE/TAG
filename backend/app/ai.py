@@ -147,8 +147,10 @@ async def record_feedback(c: dict, text: str, decision: str | None, source: str 
     out = []
     if decision in FEEDBACK_NOTE:
         out.append(await draft_email(c, "update", FEEDBACK_NOTE[decision]))
-        stages = await workflow.stages()
-        to = next((s["key"] for s in stages if s["key"] == "approved"), None) if decision == "approved" else next((s["key"] for s in stages if s["kind"] == "lost"), None) if decision == "rejected" else None
+        stages = await workflow.stages(await workflow.flow_of(c))
+        kinds = {s["key"]: s["kind"] for s in stages}
+        fwd = next((k for k in workflow.allowed_next(stages, c["status"]) if kinds[k] != "lost"), None)  # custom flows may have no 'approved' stage: take the flow's next one
+        to = ("approved" if "approved" in kinds else fwd) if decision == "approved" else next((k for k, v in kinds.items() if v == "lost"), None) if decision == "rejected" else None
         if to and to != c["status"]:
             out.append(await actions.submit("stage.change", c, {"to_stage": to, "reason": text[:200]}))
     return [a for a in out if a]

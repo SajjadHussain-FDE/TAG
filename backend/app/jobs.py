@@ -5,7 +5,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from . import access, ai, files, repo, tenancy
+from . import access, ai, files, repo, tenancy, workflow
 from .activity import audit
 from .auth import get_principal, require_cap
 from .db import new_id, now, ser
@@ -21,6 +21,7 @@ class JobIn(BaseModel):
     client_id: str | None = None  # an existing client; its name is copied onto the job
     client_name: str = ""  # free text, only used when there is no client record
     client_contact_id: str | None = None  # an existing hiring_managers row (the client's contact)
+    flow_id: str | None = None  # a saved flow; default = the client's default flow, else the company default
 
 
 class JobPatch(BaseModel):
@@ -29,6 +30,8 @@ class JobPatch(BaseModel):
     client_name: str | None = None
     client_id: str | None = None
     status: Literal["open", "on_hold", "closed"] | None = None
+    flow_id: str | None = None  # "default" = company default
+    remap: dict[str, str] = {}  # old stage key -> new stage key, for candidates whose stage isn't in the new flow
 
 
 class DistributeIn(BaseModel):
@@ -66,8 +69,9 @@ async def create_job(body: JobIn):
     contact = await repo.get("hiring_managers", body.client_contact_id) if body.client_contact_id else None
     if body.client_contact_id and (not contact or (client and contact.get("client_id") != client["_id"])):
         raise HTTPException(422, "Unknown client contact")
+    flow_id = await workflow.ref(body.flow_id or (client or {}).get("default_flow_id"))
     jid, owner = await new_id("j"), tenancy.current_member.get()[0]
-    await repo.insert("jobs", {"_id": jid, **body.model_dump(), "client_name": client["name"] if client else body.client_name,
+    await repo.insert("jobs", {"_id": jid, **body.model_dump(), "flow_id": flow_id, "client_name": client["name"] if client else body.client_name,
                                "jd_file_id": None, "title": body.title.strip(), "status": "open", "owner_member_id": owner,
                                "created_by": tenancy.current_actor.get(), "created_at": now()})
     await access.record_assignment("job", jid, owner)
@@ -106,8 +110,12 @@ async def job_detail(jid: str):
 async def patch_job(jid: str, body: JobPatch):
     await _managed(jid)
     fields = body.model_dump(exclude_none=True)
+    remap = fields.pop("remap", {})
     if fields.get("title") is not None and not fields["title"].strip():
         raise HTTPException(422, "A job needs a title")
+    if "flow_id" in fields:
+        fields["flow_id"] = await workflow.ref(fields["flow_id"])
+        await _switch_flow(jid, fields["flow_id"], remap)
     if "client_id" in fields:
         client = await repo.get("clients", fields["client_id"])
         if not client:
@@ -117,6 +125,23 @@ async def patch_job(jid: str, body: JobPatch):
         await repo.update("jobs", {"_id": jid}, fields)
         await audit("job.update", "job", jid, {k: v for k, v in fields.items() if k != "jd_text"})
     return {"ok": True}
+
+
+async def _switch_flow(jid: str, flow_id: str | None, remap: dict[str, str]) -> None:
+    """Moving a job to another flow: candidates on a stage the new flow lacks must be mapped to one it has, or the switch is refused (409 lists them)."""
+    keys = await workflow.keys(flow_id)
+    stale = {k: n for k, n in await by_stage_all(jid) if k not in keys}
+    missing = {k: n for k, n in stale.items() if remap.get(k) not in keys}
+    if missing:
+        raise HTTPException(409, {"code": "remap", "stale": missing, "message": "Some candidates are on stages the new flow doesn't have. Map them to a stage of the new flow."})
+    for c in await repo.find("candidates", {"job_id": jid, "status": {"$in": list(stale)}}):
+        await workflow.move_stage(c, remap[c["status"]])
+
+
+async def by_stage_all(jid: str) -> list[tuple[str, int]]:
+    """(stage key, count) over ALL the job's candidates, whoever may see them: a flow switch must not strand anyone."""
+    rows = await repo.aggregate("candidates", [{"$match": {"job_id": jid}}, {"$group": {"_id": "$status", "n": {"$sum": 1}}}])
+    return [(r["_id"], r["n"]) for r in rows]
 
 
 @router.post("/{jid}/distribute", dependencies=[manage])

@@ -56,6 +56,16 @@ def _nf(ref: str) -> str:
     return f"Error: no unique candidate matches '{ref}'. Use list_candidates to find the id."
 
 
+async def _blocked(c: dict, tool: str) -> str | None:
+    """The candidate's current stage may restrict which outward tools the agent uses there (empty list = no restriction)."""
+    cur = (await workflow.playbook(c))["current"] or {}
+    allowed = cur.get("actions") or []
+    if allowed and tool not in allowed:
+        return (f"Error: '{tool}' is not allowed in stage '{c['status']}' of this flow (allowed: {', '.join(allowed)}). "
+                "Do something permitted, or tell the recruiter what you would have done.")
+    return None
+
+
 # ---------- tools ----------
 
 async def _guard(coro) -> str:
@@ -101,6 +111,8 @@ async def send_email(candidate: str, subject: str, body: str) -> str:
     c = await find_candidate(candidate)
     if not c:
         return _nf(candidate)
+    if err := await _blocked(c, "send_email"):
+        return err
     return _outcome(await actions.submit("email.reply", c, {"to": c["email"], "subject": subject, "body": body}), f"email to {c['name']}: {subject}")
 
 
@@ -112,6 +124,8 @@ async def draft_outreach(candidate: str, template: str = "outreach", note: str =
         return _nf(candidate)
     if template not in ("outreach", "followup", "update"):
         return "Error: template must be outreach, followup or update."
+    if err := await _blocked(c, "draft_outreach"):
+        return err
     return _outcome(await ai.draft_email(c, template, note), f"{template} email to {c['name']}")
 
 
@@ -151,6 +165,8 @@ async def schedule_interview(candidate: str, starts_at: str, duration_min: int =
     c = await find_candidate(candidate)
     if not c:
         return _nf(candidate)
+    if err := await _blocked(c, "schedule_interview"):
+        return err
     when = _valid_iso(starts_at)
     if not when:
         return f"Error: '{starts_at}' is not a valid ISO datetime (use YYYY-MM-DDTHH:MM)."
@@ -166,6 +182,8 @@ async def reschedule_interview(candidate: str, new_starts_at: str, reason: str =
     c = await find_candidate(candidate)
     if not c:
         return _nf(candidate)
+    if err := await _blocked(c, "reschedule_interview"):
+        return err
     when = _valid_iso(new_starts_at)
     if not when:
         return f"Error: '{new_starts_at}' is not a valid ISO datetime (use YYYY-MM-DDTHH:MM)."
@@ -186,6 +204,8 @@ async def request_documents(candidate: str, doc_names: list[str]) -> str:
         return _nf(candidate)
     if not doc_names:
         return "Error: doc_names is empty."
+    if err := await _blocked(c, "request_documents"):
+        return err
     for name in doc_names:
         existing = await repo.find_one("documents", {"candidate_id": c["_id"], "name": {"$regex": f"^{re.escape(name)}$", "$options": "i"}})
         if existing:
@@ -216,6 +236,8 @@ async def notify_hiring_manager(candidate: str, subject: str, body: str) -> str:
     c = await find_candidate(candidate)
     if not c:
         return _nf(candidate)
+    if err := await _blocked(c, "notify_hiring_manager"):
+        return err
     hm = await repo.get("hiring_managers", c.get("hiring_manager_id"))
     if not hm:
         return "Error: no hiring manager assigned"
@@ -224,15 +246,19 @@ async def notify_hiring_manager(candidate: str, subject: str, body: str) -> str:
 
 @tool
 async def update_candidate_status(candidate: str, status: str) -> str:
-    """Propose moving the candidate to a pipeline stage by its key (the stage list is in the system prompt). Needs approval."""
+    """Propose moving the candidate to a pipeline stage by its key. Only the stages the candidate's flow allows next are accepted. Needs approval."""
     c = await find_candidate(candidate)
     if not c:
         return _nf(candidate)
-    keys = await workflow.keys()
+    pb = await workflow.playbook(c)
+    keys = [s["key"] for s in pb["stages"]]
     if status not in keys:
         return f"Error: status must be one of {', '.join(keys)}."
     if c["status"] == status:
         return f"{c['name']} is already '{status}'."
+    if status not in pb["next"]:
+        return (f"Error: {c['name']} is in '{c['status']}'; this flow only allows moving to: {', '.join(pb['next']) or 'nowhere (final stage)'}. "
+                "Don't skip stages. Check the stage's exit criteria, and tell the recruiter if a different move is needed.")
     return _outcome(await actions.submit("stage.change", c, {"to_stage": status}), f"move {c['name']} to '{status}'")
 
 

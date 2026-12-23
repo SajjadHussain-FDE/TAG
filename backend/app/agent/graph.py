@@ -1,12 +1,14 @@
 from functools import lru_cache
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from ..config import settings
 from .. import access, repo, workflow
+from .context import candidate_context
 from .prompts import build_system
 from .tools import TOOLS
 
@@ -27,11 +29,18 @@ def _llm():
     ).bind_tools(TOOLS)
 
 
-async def agent_node(state: MessagesState):
-    rows = await repo.find("candidates", await access.candidate_filter(), limit=200)
-    roster = "\n".join(f"{c['ref']}: {c['name']} - {c['role']} [{c['status']}]" for c in rows)
-    stages = ", ".join(f"{s['key']} = {s['label']}" for s in await workflow.stages())
-    reply = await _llm().ainvoke([SystemMessage(build_system(roster, stages))] + state["messages"])
+async def agent_node(state: MessagesState, config: RunnableConfig):
+    focus_id = (config.get("configurable") or {}).get("candidate_id")
+    focus = await access.candidate(focus_id) if focus_id else None  # same visibility rules as everywhere else
+    if focus:
+        roster, stages = "(only the candidate below is in scope)", ""
+        focus_text = await candidate_context(focus)
+    else:
+        rows = await repo.find("candidates", await access.candidate_filter(), limit=200)
+        roster = "\n".join(f"{c['ref']}: {c['name']} - {c['role']} [{c['status']}]" for c in rows)
+        stages = ", ".join(f"{s['key']} = {s['label']}" for s in await workflow.all_stages())
+        focus_text = ""
+    reply = await _llm().ainvoke([SystemMessage(build_system(roster, stages, focus_text))] + state["messages"])
     return {"messages": [reply]}
 
 
@@ -54,14 +63,15 @@ def _text(content) -> str:
     return "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in content)
 
 
-async def run_agent(user_text: str) -> dict:
-    """Run one agent turn. Returns {"reply": str, "actions": [{tool, args, result}]}."""
+async def run_agent(user_text: str, candidate_id: str | None = None) -> dict:
+    """Run one agent turn. Returns {"reply": str, "actions": [{tool, args, result}]}.
+    With `candidate_id` the agent is told that candidate's own flow, current stage rules and recent thread."""
     global _graph
     _llm()  # fail fast if not configured
     if _graph is None:
         _graph = build_graph()
     try:
-        out = await _graph.ainvoke({"messages": [HumanMessage(user_text)]}, {"recursion_limit": 14})
+        out = await _graph.ainvoke({"messages": [HumanMessage(user_text)]}, {"recursion_limit": 14, "configurable": {"candidate_id": candidate_id}})
     except Exception as e:  # GraphRecursionError etc.
         if type(e).__name__ == "GraphRecursionError":
             return {"reply": "I got stuck in a loop and stopped. Check the activity log for what was done.", "actions": []}

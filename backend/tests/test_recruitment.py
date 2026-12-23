@@ -72,6 +72,52 @@ async def test_workflow_is_editable_and_free_moving(client, w):
     assert [s["key"] for s in pipe["stages"]] == [s["key"] for s in new if s["key"] != "approved"]  # the board follows the tenant's order
 
 
+async def test_reusable_flows_per_client_and_per_job(client, w):
+    H = w["H"]
+    S = lambda *ks: [{"key": k, "label": k.title(), "kind": "active"} for k in ks[:-2]] + [{"key": ks[-2], "label": "Joined", "kind": "won"}, {"key": ks[-1], "label": "Out", "kind": "lost"}]
+    assert (await client.post("/api/workflow/flows", headers=H["r1"], json={"name": "F", "stages": S("a", "b", "w", "l")})).status_code == 403  # managers+ only
+    fast = (await client.post("/api/workflow/flows", headers=H["mgr"], json={"name": "Fast", "stages": S("intake", "offer", "won", "lost")})).json()["id"]
+    assert (await client.post("/api/workflow/flows", headers=H["mgr"], json={"name": "Bad", "stages": S("a", "a", "w", "l")})).status_code == 422
+    # a client's default flow is inherited by its new jobs; an explicit flow on the job overrides it
+    assert (await client.patch(f"/api/clients/{w['client']}", headers=H["mgr"], json={"default_flow_id": fast})).status_code == 200
+    assert (await client.patch(f"/api/clients/{w['client']}", headers=H["mgr"], json={"default_flow_id": "nope"})).status_code == 422
+    inherits = (await client.post("/api/jobs", headers=H["mgr"], json={"title": "Fast job", "client_id": w["client"]})).json()
+    assert inherits["flow_id"] == fast
+    other = (await client.post("/api/jobs", headers=H["mgr"], json={"title": "Std job", "client_id": w["client"], "flow_id": "default"})).json()
+    assert other["flow_id"] is None
+    # each candidate starts at, and may only move within, its own job's flow
+    c1 = (await client.post("/api/candidates", headers=H["mgr"], json={"name": "F", "email": "f@x.com", "job_id": inherits["id"]})).json()
+    c2 = (await client.post("/api/candidates", headers=H["mgr"], json={"name": "S", "email": "s@x.com", "job_id": other["id"]})).json()
+    assert (c1["status"], c2["status"]) == ("intake", "applied")
+    assert (await client.patch(f"/api/candidates/{c1['id']}/status", headers=H["mgr"], json={"status": "offer"})).status_code == 200
+    assert (await client.patch(f"/api/candidates/{c1['id']}/status", headers=H["mgr"], json={"status": "screening"})).status_code == 422
+    assert (await client.patch(f"/api/candidates/{c2['id']}/status", headers=H["mgr"], json={"status": "offer"})).status_code == 200  # 'offer' exists in both
+    board = (await client.get(f"/api/pipeline?job_id={inherits['id']}", headers=H["mgr"])).json()
+    assert [x["key"] for x in board["stages"]] == ["intake", "offer", "won", "lost"] and board["total"] == 1
+    assert {"intake", "screening"} <= {x["key"] for x in (await client.get("/api/pipeline", headers=H["mgr"])).json()["stages"]}  # no job: every flow's stages
+    # the dashboard tracks applicants with their position in their own job's flow, and lists the week's interviews
+    assert (await client.post(f"/api/candidates/{c1['id']}/interviews", headers=H["mgr"], json={"starts_at": when(1), "round": "Tech", "mode": "video", "interviewer": "X"})).status_code == 201
+    dash = (await client.get("/api/dashboard", headers=H["mgr"])).json()
+    ap = {x["id"]: x for x in dash["applicants"]}
+    assert (ap[c1["id"]]["stage_label"], ap[c1["id"]]["step"], ap[c1["id"]]["steps"]) == ("Offer", 2, 3)  # intake, offer + the final Joined step
+    assert ap[c2["id"]]["steps"] == 9 and dash["interviews"]["upcoming"] == 1 and dash["interviews"]["week"][0]["candidate_name"] == "F"
+    assert next(j for j in dash["jobs"] if j["id"] == inherits["id"])["interviews"] == 1
+    # in use: a stage with candidates can't be removed; a flow in use can't be deleted
+    assert (await client.put(f"/api/workflow/flows/{fast}", headers=H["mgr"], json={"name": "Fast", "stages": S("intake", "won", "lost")})).status_code == 409
+    assert (await client.delete(f"/api/workflow/flows/{fast}", headers=H["mgr"])).status_code == 409
+    # switching a job's flow needs every stranded candidate mapped to a stage of the new flow
+    assert (await client.patch(f"/api/candidates/{c1['id']}/status", headers=H["mgr"], json={"status": "intake"})).status_code == 200  # 'intake' is not in the default flow
+    r = await client.patch(f"/api/jobs/{inherits['id']}", headers=H["mgr"], json={"flow_id": "default"})
+    assert r.status_code == 409 and r.json()["detail"]["stale"] == {"intake": 1}
+    r = await client.patch(f"/api/jobs/{inherits['id']}", headers=H["mgr"], json={"flow_id": "default", "remap": {"intake": "applied"}})
+    assert r.status_code == 200
+    assert (await client.get(f"/api/candidates/{c1['id']}", headers=H["mgr"])).json()["status"] == "applied"
+    flows = {f["id"]: f for f in (await client.get("/api/workflow/flows", headers=H["r1"])).json()}
+    assert flows[fast]["jobs"] == 0 and flows[fast]["clients"] == 1 and flows["default"]["jobs"] == 3
+    assert (await client.patch(f"/api/clients/{w['client']}", headers=H["mgr"], json={"default_flow_id": "default"})).status_code == 200
+    assert (await client.delete(f"/api/workflow/flows/{fast}", headers=H["mgr"])).status_code == 200
+
+
 # ---------- clients, jobs, files ----------
 
 async def test_clients_are_managers_only_and_names_stay_in_step(client, w):
