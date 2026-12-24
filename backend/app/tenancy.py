@@ -1,5 +1,5 @@
 """Who is asking: the current tenant/actor, carried in contextvars (so it follows the request into
-LangGraph tool calls). Set ONLY by repo.tenant_context() / repo.platform(), never from client input."""
+every task it spawns). Set ONLY by repo.tenant_context() / repo.platform(), never from client input."""
 from contextvars import ContextVar
 
 current_tenant: ContextVar[str | None] = ContextVar("current_tenant", default=None)

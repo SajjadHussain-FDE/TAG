@@ -11,7 +11,7 @@ from tests.helpers import PW, add_user, login, make_tenant
 
 @pytest.fixture
 async def two(client):
-    a, b = await make_tenant("A", demo=True), await make_tenant("B", demo=True)
+    a, b = await make_tenant("A"), await make_tenant("B")
     ua, ub = await add_user(a, "a@x.com"), await add_user(b, "b@x.com")
     return a, b, ua, ub
 
@@ -42,12 +42,12 @@ async def test_bad_logins_are_indistinguishable(client, two):
 async def test_protected_routes_reject_missing_forged_expired_tokens(client, two):
     a, _, ua, _ = two
     ok = make_token(ua["user_id"], ua["membership_id"])
-    assert (await client.get("/api/candidates", headers={"Authorization": f"Bearer {ok}"})).status_code == 200
+    assert (await client.get("/api/auth/me", headers={"Authorization": f"Bearer {ok}"})).status_code == 200
     forged = jwt.encode({"sub": ua["user_id"], "mid": ua["membership_id"], "exp": 9999999999}, "other-secret", algorithm="HS256")
     none_alg = jwt.encode({"sub": ua["user_id"], "mid": ua["membership_id"], "exp": 9999999999}, None, algorithm="none")
     expired = make_token(ua["user_id"], ua["membership_id"], ttl=timedelta(seconds=-5))
     for h in (None, "Bearer", "Bearer junk", f"Bearer {forged}", f"Bearer {none_alg}", f"Bearer {expired}", f"Basic {ok}"):
-        r = await client.get("/api/candidates", headers={"Authorization": h} if h else {})
+        r = await client.get("/api/auth/me", headers={"Authorization": h} if h else {})
         assert r.status_code == 401, h
     assert (await client.get("/health")).status_code == 200  # still public
 
@@ -55,27 +55,28 @@ async def test_protected_routes_reject_missing_forged_expired_tokens(client, two
 async def test_token_for_someone_elses_membership_is_rejected(client, two):
     _, _, ua, ub = two
     swapped = make_token(ua["user_id"], ub["membership_id"])  # user A's sub with tenant B's membership
-    assert (await client.get("/api/candidates", headers={"Authorization": f"Bearer {swapped}"})).status_code == 401
+    assert (await client.get("/api/auth/me", headers={"Authorization": f"Bearer {swapped}"})).status_code == 401
 
 
 async def test_client_supplied_tenant_is_ignored(client, two):
     a, b, _, _ = two
-    h = await login(client, "a@x.com")
-    r = await client.get(f"/api/candidates?tenant_id={b}", headers={**h, "X-Tenant-Id": b, "Tenant-Id": b})
-    assert r.status_code == 200 and len(r.json()["items"]) == 3 and r.json()["total"] == 3
-    r = await client.post("/api/candidates", headers=h, json={"name": "Mallory", "email": "m@x.com", "role": "QA", "tenant_id": b})
+    await add_user(a, "boss@x.com", "tenant_admin")
+    h = await login(client, "boss@x.com")
+    r = await client.get(f"/api/admin/members?tenant_id={b}", headers={**h, "X-Tenant-Id": b, "Tenant-Id": b})
+    assert r.status_code == 200 and {m["email"] for m in r.json()["items"]} == {"a@x.com", "boss@x.com"}
+    r = await client.post("/api/admin/members/invite", headers=h, json={"email": "m@x.com", "tenant_id": b})
     assert r.status_code == 201
     with repo.tenant_context(b):
-        assert await repo.count("candidates") == 3  # nothing landed in B
+        assert await repo.count("memberships") == 1  # nothing landed in B
     with repo.tenant_context(a):
-        assert await repo.count("candidates") == 4
+        assert await repo.count("memberships") == 3
 
 
 @pytest.mark.parametrize("breakage", ["membership", "user", "tenant"])
 async def test_revocation_takes_effect_on_next_request(client, two, breakage):
     a, _, ua, _ = two
     h = await login(client, "a@x.com")
-    assert (await client.get("/api/candidates", headers=h)).status_code == 200
+    assert (await client.get("/api/auth/me", headers=h)).status_code == 200
     with repo.platform():
         if breakage == "membership":
             await repo.update("memberships", {"_id": ua["membership_id"]}, {"status": "deactivated"})
@@ -83,7 +84,7 @@ async def test_revocation_takes_effect_on_next_request(client, two, breakage):
             await repo.update("users", {"_id": ua["user_id"]}, {"status": "disabled"})
         else:
             await repo.update("tenants", {"_id": a}, {"status": "suspended"})
-    assert (await client.get("/api/candidates", headers=h)).status_code == 401
+    assert (await client.get("/api/auth/me", headers=h)).status_code == 401
     r = await client.post("/api/auth/login", json={"email": "a@x.com", "password": PW})
     assert r.status_code == 401
 
@@ -110,7 +111,7 @@ async def test_invite_accept_flow(client, two):
     assert (await client.post("/api/auth/accept-invite", json={"token": tok, "password": PW})).status_code == 200
     assert (await client.post("/api/auth/accept-invite", json={"token": tok, "password": PW})).status_code == 400  # single use
     h = await login(client, "new@x.com")
-    assert (await client.get("/api/candidates", headers=h)).status_code == 200
+    assert (await client.get("/api/auth/me", headers=h)).status_code == 200
 
 
 async def test_expired_invite_rejected(client, two):
@@ -135,6 +136,6 @@ async def test_invalid_role_rejected(two):
 
 async def test_context_does_not_leak_out_of_a_request(client, two):
     h = await login(client, "a@x.com")
-    await client.get("/api/candidates", headers=h)
+    await client.get("/api/auth/me", headers=h)
     with pytest.raises(tenancy.NoTenantContext):
-        await repo.count("candidates")
+        await repo.count("memberships")

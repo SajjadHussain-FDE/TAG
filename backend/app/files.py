@@ -1,5 +1,5 @@
 """Upload/download plumbing for resumes and JDs. Bodies arrive as raw request bytes (`PUT ...?filename=cv.pdf`), so no multipart dependency.
-Access is decided by the caller (the route resolves the owning candidate/job through `access` first); storage is repo.put_file/read_file."""
+Access is decided by the caller; storage is repo.put_file/read_file."""
 import re
 
 from fastapi import HTTPException, Request, Response

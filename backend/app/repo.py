@@ -13,7 +13,7 @@ from bson.errors import InvalidId
 from gridfs.asynchronous import AsyncGridFSBucket
 
 from . import tenancy
-from .db import get_db, ref_of
+from .db import get_db
 
 GLOBAL = {"users", "tenants", "operators", "platform_audit"}  # operators = platform staff, never tenant users
 
@@ -21,7 +21,7 @@ GLOBAL = {"users", "tenants", "operators", "platform_audit"}  # operators = plat
 @contextlib.contextmanager
 def tenant_context(tenant_id: str, actor: str | None = None, member: tuple[str, str] | None = None):
     """Run a block (request, background job) as `tenant_id`. The tenant must come from a verified membership, never the client.
-    `member` = (membership_id, role) of the caller; access.py needs it to scope what they may see (fails closed without it)."""
+    `member` = (membership_id, role) of the caller; for per-member scoping."""
     t, a, m = tenancy.current_tenant.set(tenant_id), tenancy.current_actor.set(actor), tenancy.current_member.set(member)
     try:
         yield
@@ -77,8 +77,6 @@ async def insert(coll: str, doc: dict) -> None:
     if coll not in GLOBAL and not s and not doc.get("tenant_id"):
         raise tenancy.NoTenantContext(f"platform insert into {coll} must name tenant_id")
     doc = {**doc, **s}
-    if coll == "candidates":
-        doc.setdefault("ref", ref_of(doc["_id"]))  # short per-tenant id the agent uses
     await get_db()[coll].insert_one(doc)
 
 
@@ -142,18 +140,6 @@ async def delete_file(file_id: str | None) -> None:
 # (collection, keys, options). Tenant-owned ones lead with tenant_id.
 # Partial filters keep unmigrated legacy docs (no tenant_id/ref yet) from tripping the unique indexes.
 INDEXES = [
-    ("candidates", [("tenant_id", 1), ("status", 1)], {}),
-    ("candidates", [("tenant_id", 1), ("ref", 1)], {"unique": True, "partialFilterExpression": {"ref": {"$exists": True}}}),
-    ("candidates", [("tenant_id", 1), ("created_at", 1)], {}),
-    ("hiring_managers", [("tenant_id", 1), ("email", 1)], {}),
-    ("documents", [("tenant_id", 1), ("candidate_id", 1)], {}),
-    ("interviews", [("tenant_id", 1), ("candidate_id", 1), ("starts_at", 1)], {}),
-    ("interviews", [("tenant_id", 1), ("status", 1), ("starts_at", 1)], {}),
-    ("onboarding", [("tenant_id", 1), ("candidate_id", 1)], {}),
-    ("messages", [("tenant_id", 1), ("candidate_id", 1), ("created_at", 1)], {}),
-    ("messages", [("tenant_id", 1), ("created_at", 1)], {}),
-    ("activities", [("tenant_id", 1), ("candidate_id", 1), ("created_at", -1)], {}),
-    ("activities", [("tenant_id", 1), ("actor_id", 1), ("created_at", -1)], {}),
     ("users", [("email", 1)], {"unique": True}),
     ("operators", [("email", 1)], {"unique": True}),
     ("operators", [("enroll_token_hash", 1)], {}),
@@ -165,31 +151,7 @@ INDEXES = [
     ("memberships", [("user_id", 1)], {}),
     ("memberships", [("invite_token_hash", 1)], {"unique": True, "partialFilterExpression": {"invite_token_hash": {"$type": "string"}}}),
     ("audit_log", [("tenant_id", 1), ("at", -1)], {}),
-    # org structure: rows are ended (active=False), never deleted, so history survives restructuring
-    ("teams", [("tenant_id", 1), ("status", 1)], {}),
-    ("team_members", [("tenant_id", 1), ("team_id", 1), ("member_id", 1)], {"unique": True, "partialFilterExpression": {"active": True}}),
-    ("team_members", [("tenant_id", 1), ("member_id", 1)], {}),
-    ("reporting_lines", [("tenant_id", 1), ("member_id", 1), ("manager_id", 1)], {"unique": True, "partialFilterExpression": {"active": True}}),
-    ("reporting_lines", [("tenant_id", 1), ("manager_id", 1)], {}),
-    ("candidates", [("tenant_id", 1), ("owner_member_id", 1)], {}),
-    ("jobs", [("tenant_id", 1), ("owner_member_id", 1)], {}),
-    ("job_distributions", [("tenant_id", 1), ("job_id", 1)], {}),
-    ("job_updates", [("tenant_id", 1), ("job_id", 1), ("at", -1)], {}),
-    ("assignments", [("tenant_id", 1), ("entity_id", 1), ("at", -1)], {}),
-    ("clients", [("tenant_id", 1), ("name", 1)], {}),
-    ("tasks", [("tenant_id", 1), ("assignee_member_id", 1), ("status", 1), ("due_at", 1)], {}),
-    ("candidates", [("tenant_id", 1), ("job_id", 1)], {}),
-    ("candidates", [("tenant_id", 1), ("email", 1)], {}),
-    # AI agent
-    ("agent_actions", [("tenant_id", 1), ("status", 1), ("owner_member_id", 1)], {}),
-    ("agent_actions", [("tenant_id", 1), ("idempotency_key", 1)], {"unique": True, "partialFilterExpression": {"idempotency_key": {"$type": "string"}}}),
-    ("ai_events", [("tenant_id", 1), ("candidate_id", 1), ("at", -1)], {}),
-    ("ai_events", [("tenant_id", 1), ("action_id", 1)], {}),
     ("mailboxes", [("tenant_id", 1), ("owner_member_id", 1)], {}),
-    ("messages", [("tenant_id", 1), ("mailbox_id", 1), ("provider_msg_id", 1)], {"unique": True, "partialFilterExpression": {"provider_msg_id": {"$type": "string"}}}),
-    ("messages", [("tenant_id", 1), ("awaiting_reply", 1), ("created_at", 1)], {}),
-    ("notifications", [("tenant_id", 1), ("member_id", 1), ("at", -1)], {}),
-    ("email_templates", [("tenant_id", 1), ("key", 1)], {"unique": True}),
 ]
 
 

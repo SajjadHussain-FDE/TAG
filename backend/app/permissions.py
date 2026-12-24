@@ -1,8 +1,8 @@
-"""Role -> capabilities. Routes and access.py check capabilities, never role names, so a tenant-defined role can replace this map later."""
+"""Role -> capabilities. Routes check capabilities, never role names, so a tenant-defined role can replace this map later."""
 
 CAPS = {
-    "tenant_admin": {"org.manage", "scope.reports", "candidates.assign", "jobs.manage", "workload.view", "automation.manage", "templates.manage"},
-    "manager": {"scope.reports", "candidates.assign", "jobs.manage", "workload.view", "templates.manage"},
+    "tenant_admin": {"org.manage"},
+    "manager": set(),
     "recruiter": set(),
 }
 

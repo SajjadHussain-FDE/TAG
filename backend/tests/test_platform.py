@@ -259,7 +259,7 @@ async def test_reissue_invite_from_the_dashboard(pc, clock, client):
 async def test_reissue_is_only_for_a_company_still_waiting_for_its_first_admin(pc, clock):
     """Otherwise the operator would get a working login into a running company, i.e. its data. Their own admin re-invites."""
     await signin(pc, clock)
-    tid = await make_tenant("A", demo=True)
+    tid = await make_tenant("A")
     await add_user(tid, "boss@a.com", "tenant_admin")
     with repo.platform():
         await invite_member(tid, "rec@a.com", "Rec", "recruiter")
@@ -298,15 +298,15 @@ async def test_reopening_the_enrolment_page_keeps_the_same_key(pc, clock):
 
 async def test_operators_see_metadata_only(pc, clock):
     await signin(pc, clock)
-    tid = await make_tenant("A", demo=True)
+    tid = await make_tenant("A")
     await add_user(tid, "a@a.com", "tenant_admin")
     with repo.tenant_context(tid):
-        names = [c["name"] for c in await repo.find("candidates")] + [m["email"] for m in await repo.find("messages")]
+        await repo.insert("mailboxes", {"_id": "mbx-1", "address": "private-box@a.com", "token_enc": "enc-value"})
     lst = await pc.get("/api/platform/tenants")
     det = await pc.get(f"/api/platform/tenants/{tid}")
-    assert lst.json()["items"][0]["candidates"] == 3 and det.json()["members_by_status"]["active"] == 1
+    assert lst.json()["items"][0]["members"] == 1 and det.json()["members_by_status"]["active"] == 1
     body = lst.text + det.text + (await pc.get("/api/platform/me")).text + (await pc.get("/api/platform/audit")).text
-    assert names and not any(n in body for n in names)
+    assert "private-box" not in body and "enc-value" not in body
     assert not re.search(r"password|hash|secret|totp|recovery_hashes|token", body.replace("recovery_codes_left", "").replace('"factor":"totp"', ""))  # which factor was used is fine; no secrets
 
 

@@ -156,13 +156,6 @@ function ActivityDialog({ member, onClose }: { member: Member | null; onClose: (
         {data && (
           <div className="grid gap-4 text-sm">
             <section>
-              <h3 className="mb-1 font-medium">Candidate work ({data.activities.total})</h3>
-              {data.activities.items.length === 0 && <p className="text-muted-foreground">Nothing yet.</p>}
-              {data.activities.items.map((a) => (
-                <div key={a.id} className="flex gap-3 border-b py-1.5 last:border-0"><span className="w-40 shrink-0 text-xs text-muted-foreground">{when(a.created_at)}</span><span>{a.text}</span></div>
-              ))}
-            </section>
-            <section>
               <h3 className="mb-1 font-medium">Account events ({data.audit.total})</h3>
               {data.audit.items.length === 0 && <p className="text-muted-foreground">Nothing yet.</p>}
               {data.audit.items.map((a) => (

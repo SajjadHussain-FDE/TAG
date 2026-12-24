@@ -25,8 +25,7 @@ async def _next(key: str) -> int:
 
 
 async def new_id(prefix: str) -> str:
-    """Tenant-owned doc id: "<tenant>-<prefix><n>", e.g. t1-c4. The counter is per tenant, so refs ("c4") restart per tenant
-    while the id stays globally unique. The short ref (ref_of) is what the small LLM sees, since it garbles ObjectIds."""
+    """Tenant-owned doc id: "<tenant>-<prefix><n>", e.g. t1-mb4. The counter is per tenant; the id stays globally unique."""
     tid = tenancy.require_tenant()
     return f"{tid}-{prefix}{await _next(f'{tid}:{prefix}')}"
 
@@ -34,11 +33,6 @@ async def new_id(prefix: str) -> str:
 async def new_global_id(prefix: str) -> str:
     """Id for global (non tenant-owned) docs: tenants (t1), users (u1)."""
     return f"{prefix}{await _next(prefix)}"
-
-
-def ref_of(doc_id: str) -> str:
-    """"t1-c4" -> "c4". Legacy un-prefixed ids ("c4") are their own ref."""
-    return doc_id.split("-", 1)[-1]
 
 
 def ser(doc: dict | None) -> dict | None:

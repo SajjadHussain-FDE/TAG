@@ -1,7 +1,7 @@
-"""Recruiter mailboxes: connect (OAuth), send, fetch. Gmail and Microsoft 365 share one tiny interface so tests can swap in a fake.
+"""Member mailboxes: connect (OAuth), send, fetch. Gmail and Microsoft 365 share one tiny interface so tests can swap in a fake.
 
 Authorisation: a mailbox belongs to the member who connected it and is only ever read or sent from on that member's behalf, inside their
-tenant. Only the owner changes its switches (monitor / send / auto-send); an admin may see that it exists and disconnect it, never read it.
+tenant. Only the owner changes its send switch; an admin may see that it exists and disconnect it, never read it.
 Only mail that arrives AFTER connecting is fetched. The refresh token is stored encrypted (MAILBOX_TOKEN_KEY); each call trades it for a short
 access token (shortcut: one extra HTTP round trip per call; cache access tokens if polling volume ever matters).
 
@@ -25,7 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from . import repo, tenancy
-from .actions import event
+from .activity import audit
 from .auth import Principal, _secret, get_principal
 from .config import settings
 from .db import new_id, now, ser
@@ -255,8 +255,7 @@ async def providers():
 async def list_mailboxes(p: Principal = Depends(get_principal)):
     """Yours; an admin sees every mailbox's metadata (never its mail)."""
     f = {} if p.can("org.manage") else {"owner_member_id": p.membership_id}
-    watching = await repo.count("candidates", {"owner_member_id": p.membership_id})
-    return [{**_public(m), "mine": m["owner_member_id"] == p.membership_id, **({"watching": watching} if m["owner_member_id"] == p.membership_id else {})} for m in await repo.find("mailboxes", f)]
+    return [{**_public(m), "mine": m["owner_member_id"] == p.membership_id} for m in await repo.find("mailboxes", f)]
 
 
 @router.post("/connect/{provider}")
@@ -306,16 +305,13 @@ async def callback(body: CallbackIn, p: Principal = Depends(get_principal)):
         mid = old["_id"]
     else:
         mid = await new_id("mbx")
-        await repo.insert("mailboxes", {"_id": mid, "owner_member_id": p.membership_id, **fields, "monitor_enabled": True, "send_enabled": True,
-                                        "auto_send_allowed": False, "lock_until": None, "last_sync_at": None})
-    await event("mailbox_connected", "user", detail={"mailbox_id": mid, "address": address, "provider": st["p"]})
+        await repo.insert("mailboxes", {"_id": mid, "owner_member_id": p.membership_id, **fields, "send_enabled": True})
+    await audit("mailbox.connect", "mailbox", mid, {"address": address, "provider": st["p"]})
     return _public(await repo.get("mailboxes", mid))
 
 
 class FlagsIn(BaseModel):
-    monitor_enabled: bool | None = None
     send_enabled: bool | None = None
-    auto_send_allowed: bool | None = None
 
 
 @router.patch("/{mid}")
@@ -324,7 +320,7 @@ async def set_flags(mid: str, body: FlagsIn, p: Principal = Depends(get_principa
     f = body.model_dump(exclude_none=True)
     if f:
         await repo.update("mailboxes", {"_id": m["_id"]}, f)
-        await event("mailbox_flags", "user", detail={"mailbox_id": mid, **f})
+        await audit("mailbox.flags", "mailbox", mid, f)
     return _public(await repo.get("mailboxes", mid))
 
 
@@ -333,12 +329,7 @@ async def disconnect(mid: str, p: Principal = Depends(get_principal)):
     m = await repo.get("mailboxes", mid)
     if not m or not (m["owner_member_id"] == p.membership_id or p.can("org.manage")):
         raise HTTPException(404, "Mailbox not found")
-    await repo.update("mailboxes", {"_id": mid}, {"status": "revoked", "token_enc": "", "monitor_enabled": False, "send_enabled": False, "auto_send_allowed": False})
-    await event("mailbox_disconnected", "user", detail={"mailbox_id": mid})
+    await repo.update("mailboxes", {"_id": mid}, {"status": "revoked", "token_enc": "", "send_enabled": False})
+    await audit("mailbox.disconnect", "mailbox", mid)
     return {"ok": True}
 
-
-@router.post("/{mid}/sync")
-async def sync_now(mid: str, p: Principal = Depends(get_principal)):
-    from .inbound import sync_mailbox
-    return {"stored": await sync_mailbox(await _mine(mid, p))}

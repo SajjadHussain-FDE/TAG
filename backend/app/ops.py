@@ -1,26 +1,22 @@
 """Platform-level tenant operations, shared by the CLI (scripts/platform_admin.py) and the operator dashboard (app/operators.py).
-Metadata only: names, statuses and counts. Nothing here reads candidates, messages or documents."""
+Metadata only: names, statuses and counts. Nothing here reads anything else a company stores."""
 import secrets
 from datetime import timedelta
 
 from . import repo
 from .db import now
 from .members import INVITE_DAYS, hash_token, invite_member
-from .seed import seed
 from .tenants import create_tenant
 
 MEMBER_STATUSES = ("active", "invited", "deactivated")
 
 
-async def create_company(name: str, admin_email: str, admin_name: str = "", demo: bool = False) -> tuple[dict, str]:
+async def create_company(name: str, admin_email: str, admin_name: str = "") -> tuple[dict, str]:
     """New tenant + its first Tenant Admin (invited). Returns (tenant, single-use invite token)."""
     if not name.strip() or "@" not in admin_email:
         raise ValueError("a tenant name and a valid admin email are required")
     tenant = await create_tenant(name)
     token = await invite_member(tenant["_id"], admin_email, admin_name, "tenant_admin")
-    if demo:
-        with repo.tenant_context(tenant["_id"]):
-            await seed()
     return tenant, token
 
 
@@ -32,7 +28,7 @@ async def set_status(tenant_id: str, status: str) -> None:
 async def _counts(tenant_id: str) -> dict:
     with repo.tenant_context(tenant_id):
         by = {s: await repo.count("memberships", {"status": s}) for s in MEMBER_STATUSES}
-        return {"members": sum(by.values()), "members_by_status": by, "candidates": await repo.count("candidates")}
+        return {"members": sum(by.values()), "members_by_status": by}
 
 
 async def listing(limit: int | None = None, skip: int = 0) -> tuple[list[dict], int]:

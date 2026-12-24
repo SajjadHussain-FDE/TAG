@@ -3,9 +3,8 @@ import httpx
 
 from app import repo
 from app.auth import hash_password
-from app.db import get_db, new_global_id, new_id, now
+from app.db import new_global_id, new_id, now
 from app.main import app
-from app.seed import seed
 from app.tenants import create_tenant
 
 PW = "correct horse battery"
@@ -24,15 +23,8 @@ async def add_user(tenant_id: str, email: str, role: str = "recruiter", password
     return {"user_id": user["_id"], "membership_id": mid, "email": email, "tenant_id": tenant_id}
 
 
-async def make_tenant(name: str, demo: bool = False, scoped: bool = False) -> str:
-    """Tenants default to visibility 'open' so the older isolation tests still see seeded (ownerless) candidates; pass scoped=True to test scoping."""
-    tid = (await create_tenant(name))["_id"]
-    with repo.tenant_context(tid):
-        if not scoped:
-            await repo.insert("org_settings", {"_id": f"{tid}-settings", "visibility_policy": "open"})
-        if demo:
-            await seed()
-    return tid
+async def make_tenant(name: str) -> str:
+    return (await create_tenant(name))["_id"]
 
 
 def new_client() -> httpx.AsyncClient:
@@ -44,9 +36,3 @@ async def login(client: httpx.AsyncClient, email: str, password: str = PW, tenan
     r = await client.post("/api/auth/login", json={"email": email, "password": password, "tenant_id": tenant_id})
     assert r.status_code == 200, r.text
     return {"Authorization": f"Bearer {r.json()['token']}"}
-
-
-async def snapshot(tenant_id: str) -> dict:
-    db = get_db()
-    return {c: sorted((d["_id"], repr(sorted((k, str(v)) for k, v in d.items()))) for d in await db[c].find({"tenant_id": tenant_id}).to_list(None))
-            for c in ("candidates", "documents", "interviews", "onboarding", "messages", "activities", "hiring_managers")}

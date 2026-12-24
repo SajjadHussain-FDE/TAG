@@ -1,6 +1,6 @@
 """Authentication. The tenant is NEVER read from the request: the JWT carries only the user id and a membership id, and
 get_principal re-loads that membership from the DB on every request (so deactivation / suspension bite immediately),
-then enters repo.tenant_context(...) for the rest of the request, including the AI agent's tool calls."""
+then enters repo.tenant_context(...) for the rest of the request, so every query is scoped to it."""
 from dataclasses import dataclass
 from datetime import timedelta
 

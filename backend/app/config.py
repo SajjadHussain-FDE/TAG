@@ -8,9 +8,6 @@ class Settings(BaseSettings):
     port: int = 8000
     mongodb_uri: str = "mongodb://localhost:27017"
     mongodb_db: str = "tag"
-    openrouter_api_key: str = ""
-    openrouter_base_url: str = "https://openrouter.ai/api/v1"
-    llm_model: str = "openai/gpt-oss-20b"
     jwt_secret: str = ""  # required unless ENVIRONMENT=development (then a fixed insecure dev value is used)
     jwt_ttl_minutes: int = 480
     # Single sign-on (optional; a provider's button only appears when both its id and secret are set)
@@ -19,10 +16,8 @@ class Settings(BaseSettings):
     google_client_secret: str = ""
     microsoft_client_id: str = ""
     microsoft_client_secret: str = ""
-    # AI agent: mailbox tokens are encrypted with this Fernet key (connecting a mailbox is refused without it)
+    # Mailbox tokens are encrypted with this Fernet key (connecting a mailbox is refused without it)
     mailbox_token_key: str = ""
-    scheduler_enabled: bool = True  # in-process loop: mailbox polling, follow-ups, reminders
-    scheduler_interval_seconds: int = 60
     # Platform operator dashboard (off by default; see README "Platform dashboard")
     platform_enabled: bool = False
     platform_jwt_secret: str = ""  # its own signing secret, never the tenant JWT_SECRET

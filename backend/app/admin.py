@@ -5,7 +5,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from . import members, org, repo, tenancy
+from . import members, repo, tenancy
 from .activity import audit
 from .auth import require_role
 from .db import ser
@@ -109,20 +109,17 @@ async def remove(mid: str):
     m = await _member(mid)
     await _keep_an_admin(m)
     await repo.delete("memberships", {"_id": mid})
-    await org.release_member(mid)
     await audit("member.remove", "membership", mid, {"user_id": m["user_id"], "was": m["status"]})
     return {"ok": True}
 
 
 @router.get("/members/{mid}/activity")
 async def member_activity(mid: str, p: PageParams = Depends()):
-    """What this member did in THIS tenant: candidate timeline entries + audit log entries they caused."""
+    """Audit log entries this member caused in THIS tenant."""
     m = await _member(mid)
     q = {"actor_id": m["user_id"]}
-    acts = await repo.find("activities", q, ("created_at", -1), p.limit, p.skip)
     audits = await repo.find("audit_log", q, ("at", -1), p.limit, p.skip)
     return {
         "last_login_at": _iso(m.get("last_login_at")),
-        "activities": envelope([ser(a) for a in acts], await repo.count("activities", q), p),
         "audit": envelope([ser(a) for a in audits], await repo.count("audit_log", q), p),
     }

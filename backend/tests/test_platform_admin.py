@@ -22,7 +22,7 @@ def token_of(out: str) -> str:
 
 
 async def test_bootstrap_first_tenant_admin_end_to_end(client):
-    r = cli("create-tenant", "--name", "Acme", "--admin-email", "Boss@Acme.com", "--demo")
+    r = cli("create-tenant", "--name", "Acme", "--admin-email", "Boss@Acme.com")
     assert r.returncode == 0, r.stderr
     tok = token_of(r.stdout)
     assert (await client.post("/api/auth/login", json={"email": "boss@acme.com", "password": PW})).status_code == 401  # not active yet
@@ -31,23 +31,21 @@ async def test_bootstrap_first_tenant_admin_end_to_end(client):
     me = (await client.get("/api/auth/me", headers=h)).json()
     assert me["role"] == "tenant_admin" and me["tenant"]["name"] == "Acme"
     assert (await client.get("/api/admin/members", headers=h)).json()["total"] == 1
-    assert (await client.get("/api/candidates", headers=h)).json()["total"] == 3  # --demo data, in THIS tenant only
 
 
 async def test_two_tenants_get_independent_admins_and_data(client):
     toks = {}
-    for name, email, demo in (("A", "a@a.com", ["--demo"]), ("B", "b@b.com", [])):
-        r = cli("create-tenant", "--name", name, "--admin-email", email, *demo)
+    for name, email in (("A", "a@a.com"), ("B", "b@b.com")):
+        r = cli("create-tenant", "--name", name, "--admin-email", email)
         assert r.returncode == 0, r.stderr
         toks[email] = token_of(r.stdout)
         await client.post("/api/auth/accept-invite", json={"token": toks[email], "password": PW})
     ha, hb = await login(client, "a@a.com"), await login(client, "b@b.com")
-    assert (await client.get("/api/candidates", headers=ha)).json()["total"] == 3
-    assert (await client.get("/api/candidates", headers=hb)).json()["total"] == 0
+    assert [m["email"] for m in (await client.get("/api/admin/members", headers=hb)).json()["items"]] == ["b@b.com"]
     ma = (await client.get("/api/admin/members", headers=ha)).json()["items"][0]["id"]
     assert (await client.delete(f"/api/admin/members/{ma}", headers=hb)).status_code == 404  # B's admin can't touch A's admin
     rows = cli("list-tenants").stdout.strip().splitlines()
-    assert len(rows) == 2 and "members=1" in rows[0] and "candidates=3" in rows[0] and "members=1" in rows[1] and "candidates=0" in rows[1]  # per tenant, not global
+    assert len(rows) == 2 and "members=1" in rows[0] and "members=1" in rows[1]  # per tenant, not global
 
 
 async def test_suspend_and_resume(client):

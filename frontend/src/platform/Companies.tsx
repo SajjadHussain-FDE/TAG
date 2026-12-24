@@ -30,25 +30,24 @@ export default function Companies() {
         <h1 className="text-xl font-semibold">Companies</h1>
         <Button onClick={() => setCreating(true)}><Plus /> New company</Button>
       </div>
-      <p className="mb-4 text-sm text-muted-foreground">Onboard a company by creating it with its first admin. That admin then invites their own team. You see counts only, never their candidates or messages.</p>
+      <p className="mb-4 text-sm text-muted-foreground">Onboard a company by creating it with its first admin. That admin then invites their own team. You see counts only, never their data.</p>
       <Card className="p-0">
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>Company</TableHead><TableHead>Status</TableHead><TableHead>Members</TableHead><TableHead>Candidates</TableHead>
+              <TableHead>Company</TableHead><TableHead>Status</TableHead><TableHead>Members</TableHead>
               <TableHead>Created</TableHead><TableHead className="text-right">Actions</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isLoading && <TableRow><TableCell colSpan={6} className="text-muted-foreground">Loading…</TableCell></TableRow>}
-            {error && <TableRow><TableCell colSpan={6} className="text-red-600">{(error as Error).message}</TableCell></TableRow>}
-            {data?.items.length === 0 && <TableRow><TableCell colSpan={6} className="text-muted-foreground">No companies yet.</TableCell></TableRow>}
+            {isLoading && <TableRow><TableCell colSpan={5} className="text-muted-foreground">Loading…</TableCell></TableRow>}
+            {error && <TableRow><TableCell colSpan={5} className="text-red-600">{(error as Error).message}</TableCell></TableRow>}
+            {data?.items.length === 0 && <TableRow><TableCell colSpan={5} className="text-muted-foreground">No companies yet.</TableCell></TableRow>}
             {data?.items.map((c) => (
               <TableRow key={c.id}>
                 <TableCell className="font-medium">{c.name}<div className="text-xs font-normal text-muted-foreground">{c.id}</div></TableCell>
                 <TableCell><Badge variant="secondary" className={`capitalize ${tone[c.status]}`}>{c.status}</Badge></TableCell>
                 <TableCell>{c.members_by_status.active} active{c.members_by_status.invited > 0 && <span className="text-muted-foreground">, {c.members_by_status.invited} invited</span>}</TableCell>
-                <TableCell>{c.candidates}</TableCell>
                 <TableCell>{when(c.created_at)}</TableCell>
                 <TableCell className="text-right">
                   <div className="flex justify-end gap-1">
@@ -133,7 +132,7 @@ function DetailDialog({ id, onClose }: { id: string | null; onClose: () => void 
       <DialogContent className="max-h-[80vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{data?.name ?? 'Company'}</DialogTitle>
-          <DialogDescription>{data ? `${data.id} · ${data.status} · ${data.candidates} candidates` : ' '}</DialogDescription>
+          <DialogDescription>{data ? `${data.id} · ${data.status}` : ' '}</DialogDescription>
         </DialogHeader>
         {isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
         {error && <p className="text-sm text-red-600">{(error as Error).message}</p>}

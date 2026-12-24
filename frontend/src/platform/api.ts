@@ -4,7 +4,7 @@ export interface Page<T> { items: T[]; total: number; limit: number; skip: numbe
 export interface OperatorMe { email: string; name: string; recovery_codes_left: number }
 export interface Company {
   id: string; name: string; status: 'active' | 'suspended'; created_at: string | null
-  members: number; members_by_status: { active: number; invited: number; deactivated: number }; candidates: number
+  members: number; members_by_status: { active: number; invited: number; deactivated: number }
 }
 export interface CompanyMember {
   id: string; email: string | null; name: string | null; role: string; status: 'invited' | 'active' | 'deactivated'

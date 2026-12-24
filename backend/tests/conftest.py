@@ -1,7 +1,7 @@
 """Test harness. Runs against a throwaway database on a LOCAL mongo (`docker compose up -d mongo`).
 
 Safety: refuses any non-local server unless TEST_ALLOW_REMOTE=1, and always overrides MONGODB_URI/MONGODB_DB
-and blanks OPENROUTER_API_KEY *before* the app is imported, so tests can never touch the real `tag` DB or spend LLM credits.
+*before* the app is imported, so tests can never touch the real `tag` DB.
 """
 import os
 import sys
@@ -20,7 +20,6 @@ if _host not in ("localhost", "127.0.0.1", "::1") and os.environ.get("TEST_ALLOW
 
 os.environ["MONGODB_URI"] = TEST_URI
 os.environ["MONGODB_DB"] = TEST_DB
-os.environ["OPENROUTER_API_KEY"] = ""
 os.environ["ENVIRONMENT"] = "development"
 os.environ["JWT_SECRET"] = ""
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))

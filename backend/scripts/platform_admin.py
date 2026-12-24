@@ -1,7 +1,7 @@
 """Platform administration from the command line. Run by an operator with database access.
 
 Companies (tenants):
-  python -m scripts.platform_admin create-tenant --name "Acme" --admin-email boss@acme.com [--admin-name "Boss"] [--demo]
+  python -m scripts.platform_admin create-tenant --name "Acme" --admin-email boss@acme.com [--admin-name "Boss"]
   python -m scripts.platform_admin list-tenants
   python -m scripts.platform_admin suspend-tenant --id t1      # members can no longer sign in; data is kept
   python -m scripts.platform_admin resume-tenant --id t1
@@ -29,7 +29,6 @@ def main(argv=None) -> None:
     c.add_argument("--name", required=True)
     c.add_argument("--admin-email", required=True)
     c.add_argument("--admin-name", default="")
-    c.add_argument("--demo", action="store_true", help="seed demo candidates")
     sub.add_parser("list-tenants")
     sub.add_parser("reissue-invite").add_argument("--email", required=True)
     for n in ("suspend-tenant", "resume-tenant"):
@@ -44,13 +43,13 @@ def main(argv=None) -> None:
     try:
         with repo.platform():
             if a.cmd == "create-tenant":
-                t, tok = asyncio.run(create_company(a.name, a.admin_email, a.admin_name, a.demo))
+                t, tok = asyncio.run(create_company(a.name, a.admin_email, a.admin_name))
                 print(f"created tenant {t['_id']} ({t['name']})")
                 print(f"admin invite token (shown once; valid {INVITE_DAYS} days): {tok}")
                 print("invite link path: /accept-invite?token=<token>")
             elif a.cmd == "list-tenants":
                 for t in asyncio.run(listing())[0]:
-                    print(f"{t['_id']:6} {t['status']:10} members={t['members']:<3} candidates={t['candidates']:<4} {t['name']}")
+                    print(f"{t['_id']:6} {t['status']:10} members={t['members']:<3} {t['name']}")
             elif a.cmd == "reissue-invite":
                 print(f"invite token (shown once; valid {INVITE_DAYS} days): {asyncio.run(reissue_invite(a.email))}")
             elif a.cmd in ("create-operator", "reset-operator"):

@@ -7,7 +7,7 @@
 - session = HttpOnly SameSite=Strict cookie holding a JWT with its OWN secret and audience, 30 minutes, operator re-checked per request;
 - the whole surface answers 404 unless PLATFORM_ENABLED, and only from PLATFORM_ALLOWED_CIDRS;
 - destructive actions need a fresh authenticator code (step-up);
-- metadata only (app/ops.py): never candidates, messages or documents, and no "log in as".
+- metadata only (app/ops.py): never what a company stores, and no "log in as".
 """
 import base64
 import hashlib
@@ -370,7 +370,7 @@ def _iso(d) -> str | None:
 
 def _tenant_row(t: dict) -> dict:
     return {"id": t["_id"], "name": t["name"], "status": t["status"], "created_at": _iso(t.get("created_at")),
-            "members": t["members"], "members_by_status": t["members_by_status"], "candidates": t["candidates"]}
+            "members": t["members"], "members_by_status": t["members_by_status"]}
 
 
 class CompanyIn(BaseModel):
