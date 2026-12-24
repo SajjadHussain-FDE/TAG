@@ -73,6 +73,10 @@ async def test_role_change_deactivate_reactivate_remove(client, world):
     assert (await client.get("/api/admin/members", headers=w["R"])).status_code == 200  # role change is effective immediately
     assert (await client.patch(f"/api/admin/members/{mid}", headers=h, json={"role": "recruiter"})).status_code == 200
     assert (await client.patch(f"/api/admin/members/{mid}", headers=h, json={"role": "root"})).status_code == 422
+    assert (await client.patch(f"/api/admin/members/{mid}", headers=h, json={"role": "manager"})).status_code == 200
+    pending = (await client.post("/api/admin/members/invite", headers=h, json={"email": "p@a.com"})).json()["id"]
+    assert (await client.patch(f"/api/admin/members/{pending}", headers=h, json={"role": "manager"})).status_code == 409  # active members only
+    assert (await client.delete(f"/api/admin/members/{pending}", headers=h)).status_code == 200
 
     assert (await client.post(f"/api/admin/members/{mid}/deactivate", headers=h)).status_code == 200
     assert (await client.get("/api/auth/me", headers=w["R"])).status_code == 401  # their existing session dies at once
