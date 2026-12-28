@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
 import { useQueryClient } from '@tanstack/react-query'
 import { Navigate, useLocation } from 'react-router-dom'
 import { api, setUnauthorizedHandler, token, type LoginOut, type Me } from '@/lib/api'
+import { setStoreOwner } from '@/services/mock/store'
 
 interface AuthState {
   me: Me | null
@@ -28,12 +29,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!token.get()) return
-    api.me().then(setMe).catch(() => token.clear()).finally(() => setLoading(false))
+    api.me().then((who) => { setStoreOwner(who.tenant.id); setMe(who) }).catch(() => token.clear()).finally(() => setLoading(false))
   }, [])
 
   const completeLogin = useCallback(({ token: t, ...who }: LoginOut) => {
     qc.clear()
     token.set(t)
+    setStoreOwner(who.tenant.id)
     setMe(who)
   }, [qc])
 

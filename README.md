@@ -1,7 +1,9 @@
 # TAG
 
-Recruitment product, mid-pivot. This is the shell the new application is built on: companies, people, sign-in and mailbox connections.
-The previous application (candidates, jobs, hiring flows, the AI agent) was removed; it is at the git tag `pre-pivot`.
+IntelliTalent AI: recruitment from job description to approved resume PDF. Companies, people, sign-in, job descriptions, resume upload, parsing and ranking, the platform dashboard
+and mailbox connections are real. The other product screens are a UI skeleton on **mock data**: no PDF generation yet.
+Screens follow `docs/wireframes.pdf`; `docs/BACKEND_TODO.md` lists what each one needs from the backend.
+The previous application is at the git tag `pre-pivot`.
 
 Stack: FastAPI + MongoDB (PyMongo async) · Vite + React + shadcn/ui + Tailwind.
 
@@ -32,10 +34,38 @@ cd backend
 # prints a single-use invite token -> open http://localhost:5173/accept-invite?token=<token>
 ```
 
+## Job descriptions
+
+Paste a JD or upload a PDF, DOCX or TXT file and **Extract requirements** fills role domain, skills, experience, certifications and
+qualification, plus Naukri search text to copy. Set `OPENROUTER_API_KEY` (and optionally `LLM_MODEL`) in `backend/.env`.
+**The JD text is sent to OpenRouter and its model provider, including any client names in it.** Anything the model cannot back with the
+JD's own words is left blank or only suggested; a person still has to review it. Scanned PDFs, legacy `.doc` and text inside Word
+text boxes are not read: paste those. The uploaded file itself is not kept, only its text and name.
+
+## Resumes
+
+Pick a job, then upload PDF, DOCX or TXT files, a ZIP of them, or an Excel/CSV sheet (one candidate per row). Each is read in the
+background into skills, work history, education and projects, with warnings for overlapping dates, mismatched experience and missing
+details. The original file is kept. There is no search across resumes yet: they are listed per job.
+
+**Email addresses, phone numbers and profile links are removed before the text goes to OpenRouter. Names and everything else in the
+resume are sent.** Scanned PDF pages are read on this server (no outside OCR service). Legacy `.doc` files are not read. Anything the
+model cannot back with the resume's own words is left out, but a person should still check the result. Parsing runs inside the API
+process, so run **one** backend process.
+
+## Matching
+
+Resumes uploaded for an **Active** job are ranked automatically after parsing (and when a job becomes Active). The AI only says, for
+each requirement, met / partial / not evidenced, and quotes the resume; a quote that is not in the resume does not count. All numbers
+are computed in `backend/app/scoring.py`: skills 40, experience 20, responsibilities 15, domain 10, education 10, certifications 5,
+with anything the job does not ask for left out. Candidates with every must-have are listed first. Experience is **total** years, not
+only years relevant to the role. Editing a job marks results out of date until **Rank again**. Scores are advice, not decisions.
+
 ## Multitenancy
 
 Each company (tenant) only ever sees its own data. Users belong to a company through a **membership** with a role:
-`tenant_admin` (manages the team), `manager` or `recruiter` (no extra permissions yet; they will get them with the new application).
+`tenant_admin` (manages the team), `manager` or `recruiter`. In the product screens only a `manager` sees Approve / Request changes / Reject (hidden buttons only, until
+the backend enforces it).
 
 - **The tenant is never sent by the client.** The login token carries only a user id and a membership id; the server re-loads that
   membership on every request, so deactivating a user or suspending a company takes effect immediately.
@@ -132,7 +162,7 @@ locked out and fill the audit log with failures; the IP allowlist is the mitigat
 
 ## Mailboxes
 
-Each member can connect their own Gmail or Microsoft 365 mailbox (*Settings > Mailboxes*). Tokens are encrypted with `MAILBOX_TOKEN_KEY`
+Each member can connect their own Gmail or Microsoft 365 mailbox (at `/mailboxes`; it is not in the menu at the moment). Tokens are encrypted with `MAILBOX_TOKEN_KEY`
 (`python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`). Only the owner changes how it is used; an admin
 can see that it exists and disconnect it. Removing or deactivating a member does **not** disconnect their mailbox.
 

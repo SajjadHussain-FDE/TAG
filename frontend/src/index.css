@@ -128,3 +128,20 @@
     @apply font-sans;
     }
 }
+
+/* IntelliTalent product theme. Scoped: the shell puts .app on <body>, so login and platform admin keep the tokens above. */
+.app {
+    --background: #f8fafd;
+    --card: #ffffff;
+    --popover: #ffffff;
+    --primary: #2266be;
+    --primary-foreground: #ffffff;
+    --ring: #2266be;
+    --muted: #eef4fd;
+    --accent: #eef4fd;
+    --border: #dbe4f0;
+    --input: #cfdbeb;
+    --sidebar: #0d2348;
+    --sidebar-foreground: #ffffff;
+    --sidebar-primary: #2266be;
+}

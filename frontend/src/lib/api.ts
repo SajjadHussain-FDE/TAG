@@ -1,3 +1,5 @@
+import type { Candidate, CandidateSource, Extraction, Jd, JdInput, JdStatus, RankedMatch, RankingState, UploadResult, Formatted, ProfilePreview } from '@/services/types'
+
 export type Role = 'tenant_admin' | 'manager' | 'recruiter'
 export const ROLES: { value: Role; label: string }[] = [
   { value: 'tenant_admin', label: 'Tenant admin' },
@@ -41,7 +43,7 @@ export class ApiError extends Error {
 // A wrong password is also a 401: these must not trigger the global "session expired -> log out" handler.
 const PUBLIC_PATHS = ['/auth/login', '/auth/accept-invite', '/auth/sso/session']
 
-async function req<T>(path: string, init?: RequestInit): Promise<T> {
+async function call(path: string, init?: RequestInit): Promise<Response> {
   const t = token.get()
   const res = await fetch(`/api${path}`, {
     ...init,
@@ -53,8 +55,9 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     const d = body?.detail
     throw new ApiError(res.status, typeof d === 'string' ? d : `${res.status} ${res.statusText}`, d)
   }
-  return res.json()
+  return res
 }
+const req = async <T>(path: string, init?: RequestInit): Promise<T> => (await call(path, init)).json()
 const send = (method: string, body?: unknown) => ({ method, body: body === undefined ? undefined : JSON.stringify(body) })
 const qs = (o: Record<string, string | number | null | undefined>) => {
   const p = new URLSearchParams()
@@ -65,6 +68,30 @@ const qs = (o: Record<string, string | number | null | undefined>) => {
 type PageQ = { limit?: number; skip?: number }
 
 export const api = {
+  jds: (q: PageQ & { q?: string; status?: string }) => req<Page<Jd>>(`/jds${qs(q)}`),
+  jd: (id: string) => req<Jd>(`/jds/${id}`),
+  createJd: (b: JdInput) => req<Jd>('/jds', send('POST', b)),
+  updateJd: (id: string, b: JdInput) => req<Jd>(`/jds/${id}`, send('PUT', b)),
+  setJdStatus: (id: string, status: JdStatus) => req<Jd>(`/jds/${id}/status`, send('POST', { status })),
+  extractJd: (text: string) => req<Extraction>('/jds/extract', send('POST', { text })),
+  readJdFile: (file: File) => req<{ fileName: string; text: string }>(`/jds/read-file${qs({ filename: file.name })}`, { method: 'POST', body: file }),
+  resumes: (q: PageQ & { jd?: string; status?: string }) => req<Page<Candidate> & { pending: number }>(`/resumes${qs(q)}`),
+  resume: (id: string) => req<Candidate>(`/resumes/${id}`),
+  uploadResume: (jd: string, source: CandidateSource, file: File) =>
+    req<UploadResult>(`/resumes${qs({ jd, source, filename: file.name })}`, { method: 'PUT', body: file }),
+  correctResume: (id: string, b: Pick<Candidate, 'name' | 'email' | 'phone'>) => req<Candidate>(`/resumes/${id}`, send('PATCH', b)),
+  retryResume: (id: string) => req<Candidate>(`/resumes/${id}/retry`, send('POST')),
+  resumeFile: async (id: string) => (await call(`/resumes/${id}/file`)).blob(),
+  matches: (jd: string) => req<{ items: RankedMatch[] } & RankingState>(`/matches/${jd}`),
+  match: (jd: string, id: string) => req<RankedMatch & { text: string }>(`/matches/${jd}/${id}`),
+  runMatching: (jd: string) => req<{ queued: number }>(`/matches/${jd}/run`, send('POST')),
+  selectMatches: (jd: string, ids: string[], selected: boolean) => req<{ updated: number }>(`/matches/${jd}/selection`, send('POST', { ids, selected })),
+  formatted: (jd: string) => req<{ items: Formatted[] }>(`/format/${jd}`),
+  runFormat: (jd: string, again = false) => req<{ queued: number }>(`/format/${jd}/run${again ? '?again=true' : ''}`, send('POST')),
+  profileZip: async (jd: string) => (await call(`/format/${jd}/files`)).blob(),
+  profile: (jd: string, id: string) => req<ProfilePreview>(`/format/${jd}/${id}`),
+  undoFormat: (jd: string, id: string, undo: number[]) => req<{ ok: true }>(`/format/${jd}/${id}`, send('PATCH', { undo })),
+  profileFile: async (jd: string, id: string) => (await call(`/format/${jd}/${id}/file`)).blob(),
   login: (email: string, password: string, tenant_id?: string) => req<LoginOut>('/auth/login', send('POST', { email, password, tenant_id })),
   acceptInvite: (token: string, password: string) => req<{ ok: true }>('/auth/accept-invite', send('POST', { token, password })),
   me: () => req<Me>('/auth/me'),

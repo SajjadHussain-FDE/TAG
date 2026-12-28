@@ -22,6 +22,7 @@ os.environ["MONGODB_URI"] = TEST_URI
 os.environ["MONGODB_DB"] = TEST_DB
 os.environ["ENVIRONMENT"] = "development"
 os.environ["JWT_SECRET"] = ""
+os.environ["OPENROUTER_API_KEY"] = ""  # tests never spend LLM credit
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.db import get_db  # noqa: E402  (must come after the env overrides above)

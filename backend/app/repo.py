@@ -151,6 +151,9 @@ INDEXES = [
     ("memberships", [("user_id", 1)], {}),
     ("memberships", [("invite_token_hash", 1)], {"unique": True, "partialFilterExpression": {"invite_token_hash": {"$type": "string"}}}),
     ("audit_log", [("tenant_id", 1), ("at", -1)], {}),
+    ("jds", [("tenant_id", 1), ("ref", 1)], {"unique": True}),
+    ("resumes", [("tenant_id", 1), ("ref", 1)], {"unique": True}),
+    ("resumes", [("tenant_id", 1), ("jd", 1), ("fileHash", 1)], {"unique": True}),
     ("mailboxes", [("tenant_id", 1), ("owner_member_id", 1)], {}),
 ]
 

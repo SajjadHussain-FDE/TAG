@@ -6,7 +6,7 @@ import './index.css'
 import App from './App'
 import { AuthProvider } from '@/lib/auth'
 
-const queryClient = new QueryClient({ defaultOptions: { queries: { refetchOnWindowFocus: false } } })
+const queryClient = new QueryClient({ defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1 } } })
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

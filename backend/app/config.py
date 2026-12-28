@@ -10,6 +10,10 @@ class Settings(BaseSettings):
     mongodb_db: str = "tag"
     jwt_secret: str = ""  # required unless ENVIRONMENT=development (then a fixed insecure dev value is used)
     jwt_ttl_minutes: int = 480
+    # AI extraction of job descriptions (JD text is sent to OpenRouter)
+    openrouter_api_key: str = ""
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    llm_model: str = "openai/gpt-oss-20b"
     # Single sign-on (optional; a provider's button only appears when both its id and secret are set)
     public_base_url: str = "http://localhost:5173"  # where users reach the app; builds the OAuth redirect URIs
     google_client_id: str = ""

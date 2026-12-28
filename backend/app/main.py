@@ -4,7 +4,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from . import admin, auth, mail, operators, sso
+from . import admin, auth, formatting, jds, mail, matching, operators, resumes, sso
 from .config import settings
 from .repo import ensure_indexes
 from .tenancy import NoTenantContext
@@ -14,6 +14,9 @@ from .tenancy import NoTenantContext
 async def lifespan(app: FastAPI):
     operators.check_config()  # an enabled-but-misconfigured platform dashboard refuses to start
     await ensure_indexes()  # no auto-seed: data belongs to a tenant (see scripts/)
+    await resumes.resume_pending()  # parsing and ranking interrupted by a restart start again
+    await matching.resume_pending()
+    await formatting.resume_pending()
     yield
 
 
@@ -29,6 +32,10 @@ app.include_router(sso.router)
 app.include_router(operators.router)  # answers 404 unless PLATFORM_ENABLED
 app.include_router(admin.router)
 app.include_router(mail.router)
+app.include_router(jds.router)
+app.include_router(resumes.router)
+app.include_router(matching.router)
+app.include_router(formatting.router)
 
 
 @app.exception_handler(NoTenantContext)
