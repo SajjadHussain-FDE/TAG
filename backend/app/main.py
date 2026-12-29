@@ -4,7 +4,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from . import admin, auth, formatting, jds, mail, matching, operators, resumes, sso
+from . import admin, auth, formatting, jds, mail, matching, operators, resumes, sso, team, tracker
 from .config import settings
 from .repo import ensure_indexes
 from .tenancy import NoTenantContext
@@ -36,6 +36,8 @@ app.include_router(jds.router)
 app.include_router(resumes.router)
 app.include_router(matching.router)
 app.include_router(formatting.router)
+app.include_router(tracker.router)
+app.include_router(team.router)
 
 
 @app.exception_handler(NoTenantContext)

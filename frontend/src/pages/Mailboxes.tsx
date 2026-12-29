@@ -38,7 +38,7 @@ export default function Mailboxes() {
   return (
     <div className="mx-auto max-w-3xl space-y-4">
       <h1 className="text-xl font-semibold">Mailboxes</h1>
-      <p className="text-sm text-muted-foreground">Connect the mailbox TAG should use for you. Only you can change how your mailbox is used; an admin can see that it is connected and disconnect it.</p>
+      <p className="text-sm text-muted-foreground">Connect the mailbox TAG should use for you. Only you can change how your mailbox is used; a Manager can see that it is connected and disconnect it.</p>
       <div className="flex gap-2">
         <Button disabled={!prov.data?.google || !prov.data.key_set} onClick={() => connect.mutate('google')}>Connect Gmail</Button>
         <Button variant="outline" disabled={!prov.data?.microsoft || !prov.data.key_set} onClick={() => connect.mutate('microsoft')}>Connect Microsoft 365</Button>

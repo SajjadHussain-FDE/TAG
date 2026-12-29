@@ -26,7 +26,7 @@ Left: editable weights on screen, relevant (not total) experience, paging for ve
 | Function | Backend needs |
 |---|---|
 | `runMatching` | Scoring job; configurable, versioned weights |
-| `listScoredJds`, `listMatches` | Filters and sort on the server, pagination |
+| `listScoredJds`, `listMatches` | Pagination; the ranking page filters and sorts in the browser |
 | `getMatch` | Category scores and evidence snippets tied to the source text |
 
 ### 4. Validation

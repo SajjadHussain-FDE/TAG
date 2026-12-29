@@ -14,8 +14,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from pymongo.errors import DuplicateKeyError
 
-from . import files, jobs, llm, matching, repo, resume_parse, tenancy
-from .activity import audit
+from . import access, files, jobs, llm, matching, repo, resume_parse, tenancy
+from .activity import audit, worked_on
 from .auth import Principal, get_principal
 from .db import new_id, now
 from .paging import PageParams, envelope
@@ -164,20 +164,6 @@ async def _parse(rid: str) -> None:
 
 # ---------- API ----------
 
-async def _jd(ref: str) -> dict:
-    j = await repo.find_one("jds", {"ref": ref})
-    if not j:
-        raise HTTPException(404, "Job description not found")
-    return j
-
-
-async def _resume(ref: str) -> dict:
-    r = await repo.find_one("resumes", {"ref": ref})
-    if not r:
-        raise HTTPException(404, "Resume not found")
-    return r
-
-
 async def _same_person(r: dict) -> list[str]:
     """Other uploads for the same job with this email or phone."""
     match = [{f: r[f]} for f in ("email", "phone") if r.get(f)]
@@ -209,7 +195,7 @@ async def _create(j: dict, name: str, data: bytes, source: str) -> dict | None:
 
 @router.put("")
 async def upload(jd: str, filename: str, request: Request, source: Source = "Other"):
-    j = await _jd(jd)
+    j = await access.jd(jd)
     limit = MAX_ZIP if filename.lower().endswith(".zip") else files.MAX_BYTES
     name, ext, data = await files.read(request, filename, limit, files.TYPES | BATCH_TYPES)
     skipped: list[dict] = []
@@ -230,6 +216,8 @@ async def upload(jd: str, filename: str, request: Request, source: Source = "Oth
             created.append(r)
         else:
             skipped.append({"name": item_name, "reason": "already uploaded for this job"})
+    if created:
+        await worked_on(jd)
     for r in created:
         enqueue(tenancy.require_tenant(), r["_id"])
     return {"items": [resume_parse.public(r) for r in created], "skipped": skipped}
@@ -237,15 +225,18 @@ async def upload(jd: str, filename: str, request: Request, source: Source = "Oth
 
 @router.get("")
 async def list_resumes(jd: str = "", status: str = "", p: PageParams = Depends()):
-    query = {k: v for k, v in (("jd", jd), ("status", status)) if v}
+    if jd:
+        await access.jd(jd)
+    base = {"jd": jd} if jd else await access.own_resumes()
+    query = {**base, **({"status": status} if status else {})}
     rows = await repo.find("resumes", query, sort=("uploadedAt", -1), limit=p.limit, skip=p.skip)
-    pending = await repo.count("resumes", {**({"jd": jd} if jd else {}), "status": {"$in": ["Uploaded", "Parsing"]}})
+    pending = await repo.count("resumes", {**base, "status": {"$in": ["Uploaded", "Parsing"]}})
     return {**envelope([resume_parse.public(r) for r in rows], await repo.count("resumes", query), p), "pending": pending}
 
 
 @router.get("/{ref}")
 async def get_resume(ref: str):
-    r = await _resume(ref)
+    r = await access.resume(ref)
     out = resume_parse.public(r, full=True)
     out["warnings"] = out["warnings"] + await _same_person(r)
     return out
@@ -253,7 +244,7 @@ async def get_resume(ref: str):
 
 @router.get("/{ref}/file")
 async def original_file(ref: str):
-    r = await _resume(ref)
+    r = await access.resume(ref)
     await audit("resume.download", "resume", r["_id"])
     return await files.download(r["fileId"])
 
@@ -267,23 +258,25 @@ class Corrections(BaseModel):
 
 @router.patch("/{ref}")
 async def correct(ref: str, body: Corrections, who: Principal = Depends(get_principal)):
-    r = await _resume(ref)
+    r = await access.resume(ref)
     changes = {k: v for k, v in body.model_dump().items() if v != r.get(k, "")}
     if changes:
         fields = {**changes, "corrected": sorted({*r.get("corrected", []), *changes}),
                   "history": [*r.get("history", []), {"by": who.name, "at": now(), "was": {k: r.get(k, "") for k in changes}}]}
         await repo.update("resumes", {"_id": r["_id"]}, fields)
         await audit("resume.correct", "resume", r["_id"], {"fields": list(changes)})
+        await worked_on(r["jd"])
     return await get_resume(ref)
 
 
 @router.post("/{ref}/retry")
 async def retry(ref: str):
-    r = await _resume(ref)
+    r = await access.resume(ref)
     # a parsed one can be read again too; its score then belongs to the old reading, so it is ranked afresh
     again = {"_id": r["_id"], "status": {"$in": ["Failed", "Parsed"]}}
     if not await repo.update("resumes", again, {"status": "Uploaded", "error": "", "matchStatus": "", "formatStatus": ""}):
         raise HTTPException(409, "This resume is already being read")
     await audit("resume.retry", "resume", r["_id"])
+    await worked_on(r["jd"])
     enqueue(tenancy.require_tenant(), r["_id"])
     return resume_parse.public({**r, "status": "Uploaded", "error": ""})

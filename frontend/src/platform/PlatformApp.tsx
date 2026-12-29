@@ -80,7 +80,7 @@ function Login({ onDone }: { onDone: () => void }) {
   return (
     <Centered>
       <form onSubmit={submit} className="grid gap-3">
-        <p className="text-sm text-muted-foreground">Platform operators only. Company admins and recruiters sign in on the main app.</p>
+        <p className="text-sm text-muted-foreground">Platform operators only. Company Managers and recruiters sign in on the main app.</p>
         <Field id="email" label="Email" type="email" autoComplete="username" autoFocus value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} />
         <Field id="pw" label="Password" type="password" autoComplete="current-password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} />
         {useRecovery ? (

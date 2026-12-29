@@ -385,7 +385,7 @@ def build(x: Resume, text: str, fallback_name: str) -> dict:
 def public(r: dict, full: bool = False) -> dict:
     """A stored resume as the screens read it (services/types.ts `Candidate`)."""
     out = {k: r.get(k, "") for k in ("name", "email", "phone", "role", "location", "employer", "source", "status", "fileName", "error", "jdTitle")}
-    out |= {"id": r["ref"], "jdId": r["jd"], "experience": r.get("experience") or 0, "skills": r.get("skills", []),
+    out |= {"id": r["ref"], "jdId": r["jd"], "jdDeleted": r.get("jdDeleted", False), "experience": r.get("experience") or 0, "skills": r.get("skills", []),
             "warnings": r.get("warnings", []), "uploadedAt": r["uploadedAt"].isoformat(),
             "original": r.get("original") or {"summary": "", "education": "", "skills": "", "experience": ""}}
     if full:

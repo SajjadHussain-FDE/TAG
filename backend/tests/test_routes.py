@@ -7,6 +7,7 @@ from tests.helpers import add_user, login, make_tenant
 # Adding a route fails this until someone has decided how it is scoped (then add it here).
 ROUTES = {
     "DELETE /api/admin/members/{mid}",
+    "DELETE /api/jds",  # admin or manager; this team only (test_jds.py::test_clear_all)
     "DELETE /api/mailboxes/{mid}",
     "GET /api/admin/members",
     "GET /api/admin/members/{mid}/activity",
@@ -20,6 +21,9 @@ ROUTES = {
     "POST /api/jds/extract",
     "POST /api/jds/read-file",
     "POST /api/jds/{ref}/status",
+    "GET /api/jds/members",  # Managers only (test_jds.py::test_private_workspaces)
+    "POST /api/jds/{ref}/owner",
+    "GET /api/team",  # Managers only; this company only
     "PUT /api/jds/{ref}",
     "GET /api/mailboxes",
     "GET /api/mailboxes/providers",
@@ -49,6 +53,8 @@ ROUTES = {
     "PATCH /api/format/{jd}/{ref}",
     "GET /api/format/{jd}/{ref}/file",
     "GET /api/format/{jd}/files",
+    "GET /api/tracker/{jd}",
+    "PATCH /api/tracker/{jd}/{ref}",
 }
 
 

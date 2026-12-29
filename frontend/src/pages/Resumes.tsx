@@ -12,7 +12,7 @@ import { Label } from '@/components/ui/label'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
-  fileError, getCandidate, listCandidates, listOpenJobs, resumeFile, retryParsing, updateCandidate, uploadResumes, UPLOAD_TYPES,
+  fileError, getCandidate, getJd, listCandidates, listOpenJobs, resumeFile, retryParsing, updateCandidate, uploadResumes, UPLOAD_TYPES,
   type Candidate, type CandidateSource, type Profile,
 } from '@/services'
 
@@ -26,7 +26,10 @@ export function Library() {
   const jd = params.get('jd') ?? ''
   const set = (k: string, v: string) => setParams((p) => { p.set(k, v); return p }, { replace: true })
   const jobs = useQuery({ queryKey: ['jds', 'open'], queryFn: listOpenJobs })
-  const options = (jobs.data ?? []).map((j) => ({ value: j.id, label: `${j.id} · ${j.title} · ${j.customer}` }))
+  // a Manager working on a teammate's job: it is not in their own list
+  const elsewhere = !!jd && !!jobs.data && !jobs.data.some((j) => j.id === jd)
+  const other = useQuery({ queryKey: ['jd', jd], queryFn: () => getJd(jd), enabled: elsewhere })
+  const options = [...(jobs.data ?? []), ...(elsewhere && other.data && other.data.status !== 'Closed' ? [other.data] : [])].map((j) => ({ value: j.id, label: `${j.id} · ${j.title} · ${j.customer}` }))
   return (
     <>
       <PageHeader title="Resumes" sub="Upload resumes for a job. They are read and checked, ready for matching."
@@ -205,7 +208,7 @@ export function CandidateDetail() {
               <Status value={c.status} />
               {c.jdId && <Button variant="outline" onClick={() => openOriginal(c)}>Open original</Button>}
               {c.jdId && !busy(c.status) && <Button variant="outline" disabled={again.isPending} onClick={() => again.mutate()}>Read again</Button>}
-              <Link to={c.jdId ? `/resumes?jd=${c.jdId}` : '/resumes'} className={buttonClass({ variant: 'outline' })}>Back</Link>
+              <Link to={c.jdId && !c.jdDeleted ? `/resumes?jd=${c.jdId}` : '/resumes'} className={buttonClass({ variant: 'outline' })}>Back</Link>
             </>} />
           <div className="grid gap-4">
             {c.error && <Panel title="Could not read this resume"><p className="text-sm text-destructive">{c.error}</p></Panel>}
@@ -219,7 +222,7 @@ export function CandidateDetail() {
               <ContactForm key={`${c.id}-${c.status}`} candidate={c} />
               <Panel title="Matches">
                 {matches.length === 0
-                  ? <><p className="text-sm text-muted-foreground">Not scored against a JD yet.</p><TextLink to={c.jdId ? `/matching/${c.jdId}` : '/matching'}>Go to AI Matching</TextLink></>
+                  ? <><p className="text-sm text-muted-foreground">Not scored against a JD yet.</p><TextLink to={c.jdDeleted ? '/jds' : c.jdId ? `/matching/${c.jdId}` : '/matching'}>{c.jdDeleted ? 'Go to job descriptions' : 'Go to AI Matching'}</TextLink></>
                   : <ul className="grid gap-2 text-sm">{matches.map((m) => (
                     <li key={m.jdId} className="flex flex-wrap items-center gap-2">
                       <TextLink to={`/matching/${m.jdId}/${c.id}`}>{m.jdId} · {m.jd.title}</TextLink><span className="font-semibold">{m.score}%</span><Status value={m.mandatory} />

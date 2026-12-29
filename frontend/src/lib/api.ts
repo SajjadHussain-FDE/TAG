@@ -1,17 +1,19 @@
-import type { Candidate, CandidateSource, Extraction, Jd, JdInput, JdStatus, RankedMatch, RankingState, UploadResult, Formatted, ProfilePreview } from '@/services/types'
+import type { Candidate, CandidateSource, Extraction, Jd, JdInput, JdStatus, RankedMatch, RankingState, UploadResult, Formatted, TrackerField, TrackerRow, ProfilePreview } from '@/services/types'
 
 export type Role = 'tenant_admin' | 'manager' | 'recruiter'
 export const ROLES: { value: Role; label: string }[] = [
-  { value: 'tenant_admin', label: 'Tenant admin' },
-  { value: 'manager', label: 'Manager' },
+  { value: 'tenant_admin', label: 'Manager' },
   { value: 'recruiter', label: 'Recruiter' },
 ]
+/** `manager` is an older stored name for the same role. */
+export const roleLabel = (r: string) => (r === 'recruiter' ? 'Recruiter' : 'Manager')
 export const PAGE_SIZE = 25
 
 export interface Page<T> { items: T[]; total: number; limit: number; skip: number }
 export interface Me { user: { id: string; email: string; name: string }; tenant: { id: string; name: string }; role: Role; capabilities: string[] }
 export interface Mailbox { id: string; provider: string; address: string; status: string; send_enabled: boolean; mine: boolean }
 export interface LoginOut extends Me { token: string }
+export interface TeamBoard { members: { id: string; name: string; active: boolean; jds: Jd[] }[]; unassigned: Jd[] }
 export interface Member {
   id: string; user_id: string; email: string | null; name: string | null; role: Role
   status: 'invited' | 'active' | 'deactivated'; last_login_at: string | null; created_at: string | null; invite_expires_at: string | null
@@ -69,7 +71,11 @@ type PageQ = { limit?: number; skip?: number }
 
 export const api = {
   jds: (q: PageQ & { q?: string; status?: string }) => req<Page<Jd>>(`/jds${qs(q)}`),
+  teamBoard: () => req<TeamBoard>('/team'),
+  jdMembers: () => req<{ items: { id: string; name: string }[] }>('/jds/members'),
+  setJdOwner: (id: string, ownerId: string) => req<Jd>(`/jds/${id}/owner`, send('POST', { ownerId })),
   jd: (id: string) => req<Jd>(`/jds/${id}`),
+  clearJds: () => req<{ deleted: number }>('/jds', { method: 'DELETE' }),
   createJd: (b: JdInput) => req<Jd>('/jds', send('POST', b)),
   updateJd: (id: string, b: JdInput) => req<Jd>(`/jds/${id}`, send('PUT', b)),
   setJdStatus: (id: string, status: JdStatus) => req<Jd>(`/jds/${id}/status`, send('POST', { status })),
@@ -86,8 +92,10 @@ export const api = {
   match: (jd: string, id: string) => req<RankedMatch & { text: string }>(`/matches/${jd}/${id}`),
   runMatching: (jd: string) => req<{ queued: number }>(`/matches/${jd}/run`, send('POST')),
   selectMatches: (jd: string, ids: string[], selected: boolean) => req<{ updated: number }>(`/matches/${jd}/selection`, send('POST', { ids, selected })),
+  tracker: (jd: string) => req<{ items: TrackerRow[] }>(`/tracker/${jd}`),
+  saveTracker: (jd: string, id: string, cells: Partial<Record<TrackerField, string>>) => req<TrackerRow>(`/tracker/${jd}/${id}`, send('PATCH', cells)),
   formatted: (jd: string) => req<{ items: Formatted[] }>(`/format/${jd}`),
-  runFormat: (jd: string, again = false) => req<{ queued: number }>(`/format/${jd}/run${again ? '?again=true' : ''}`, send('POST')),
+  runFormat: (jd: string, o: { again?: boolean; auto?: boolean } = {}) => req<{ queued: number }>(`/format/${jd}/run${qs({ again: o.again ? 'true' : '', auto: o.auto ? 'true' : '' })}`, send('POST')),
   profileZip: async (jd: string) => (await call(`/format/${jd}/files`)).blob(),
   profile: (jd: string, id: string) => req<ProfilePreview>(`/format/${jd}/${id}`),
   undoFormat: (jd: string, id: string, undo: number[]) => req<{ ok: true }>(`/format/${jd}/${id}`, send('PATCH', { undo })),

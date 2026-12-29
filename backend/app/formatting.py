@@ -1,4 +1,4 @@
-"""Step 6: the selected resumes, cleaned up and written into the company template. State lives on the resume record:
+"""Step 5: the selected resumes, cleaned up and written into the company template. State lives on the resume record:
 `formatStatus` (Queued / Working / Done / Failed), `formatError`, `format` (blocks) and `formatUndone` (rewrites the
 recruiter turned down). See profile.py for what the AI may and may not touch."""
 import asyncio
@@ -12,8 +12,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from . import jobs, llm, matching, profile, profile_docx, repo, scoring, tenancy
-from .activity import audit
+from . import access, jobs, llm, matching, profile, profile_docx, repo, scoring, tenancy
+from .activity import audit, worked_on
 from .auth import get_principal
 
 log = logging.getLogger(__name__)
@@ -125,9 +125,7 @@ async def _format(rid: str) -> None:
 # ---------- API ----------
 
 async def _selected(jd: str, ref: str | None = None) -> tuple[dict, list[dict]]:
-    j = await repo.find_one("jds", {"ref": jd})
-    if not j:
-        raise HTTPException(404, "Job description not found")
+    j = await access.jd(jd)
     query = {"jd": jd, "status": "Parsed", "selected": True, **({"ref": ref} if ref else {})}
     rows = await repo.find("resumes", query, sort=("match.score", -1))
     if ref and not rows:
@@ -161,8 +159,9 @@ async def status(jd: str):
 
 
 @router.post("/{jd}/run")
-async def run(jd: str, again: bool = False):
-    """Every selected resume that has no current result; with `again`, also those with unchecked lines."""
+async def run(jd: str, again: bool = False, auto: bool = False):
+    """Every selected resume that has no current result; with `again`, also those with unchecked lines.
+    `auto` is the page starting this by itself: looking at a job is not working on it."""
     j, rows = await _selected(jd)
     todo = [r for r in rows if r.get("formatStatus") not in ("Queued", "Working")
             and not (r.get("formatStatus") == "Done" and r["format"]["key"] == _key(r)
@@ -171,6 +170,8 @@ async def run(jd: str, again: bool = False):
         await queue(r["_id"])
     if todo:
         await audit("format.run", "jd", j["_id"], {"queued": len(todo)})
+        if not auto:
+            await worked_on(jd)
     return {"queued": len(todo)}
 
 
@@ -217,6 +218,7 @@ async def undo(jd: str, ref: str, body: Undo):
     _, r = await _done(jd, ref)
     await repo.update("resumes", {"_id": r["_id"]}, {"formatUndone": body.undo})
     await audit("format.undo", "resume", r["_id"], {"undone": len(body.undo)})
+    await worked_on(jd)
     return {"ok": True}
 
 

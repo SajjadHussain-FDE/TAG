@@ -7,9 +7,9 @@ const STEPS: [string, (jd: string) => string][] = [
   ['Job description', (jd) => `/jds/${jd}/edit`],
   ['Key skills', (jd) => `/jds/${jd}`],
   ['Upload resumes', (jd) => `/resumes?tab=upload&jd=${jd}`],
-  ['AI ranking', (jd) => `/matching/${jd}`],
-  ['Selected', (jd) => `/matching/${jd}?view=selected`],
+  ['Rank & select', (jd) => `/matching/${jd}`],
   ['Format & optimize', (jd) => `/format/${jd}`],
+  ['Email tracker', (jd) => `/tracker/${jd}`],
 ]
 
 /** null when no single job is in view. `jd` is '' while a new one is being written. */
@@ -17,8 +17,9 @@ function where(path: string, params: URLSearchParams): { jd: string; step: numbe
   const [page, id, extra] = path.split('/').slice(1)
   if (page === 'jds' && id) return id === 'new' ? { jd: '', step: 0 } : { jd: id, step: extra === 'edit' ? 0 : 1 }
   if (page === 'resumes' && !id && params.get('jd')) return { jd: params.get('jd')!, step: 2 }
-  if (page === 'matching' && id) return { jd: id, step: params.get('view') === 'selected' ? 4 : 3 }
-  if (page === 'format' && id) return { jd: id, step: 5 }
+  if (page === 'matching' && id) return { jd: id, step: 3 }
+  if (page === 'format' && id) return { jd: id, step: 4 }
+  if (page === 'tracker' && id) return { jd: id, step: 5 }
   return null
 }
 

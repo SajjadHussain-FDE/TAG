@@ -6,6 +6,7 @@ from datetime import timedelta
 from . import repo
 from .db import now
 from .members import INVITE_DAYS, hash_token, invite_member
+from .permissions import MANAGERS
 from .tenants import create_tenant
 
 MEMBER_STATUSES = ("active", "invited", "deactivated")
@@ -14,7 +15,7 @@ MEMBER_STATUSES = ("active", "invited", "deactivated")
 async def create_company(name: str, admin_email: str, admin_name: str = "") -> tuple[dict, str]:
     """New tenant + its first Tenant Admin (invited). Returns (tenant, single-use invite token)."""
     if not name.strip() or "@" not in admin_email:
-        raise ValueError("a tenant name and a valid admin email are required")
+        raise ValueError("a tenant name and a valid Manager email are required")
     tenant = await create_tenant(name)
     token = await invite_member(tenant["_id"], admin_email, admin_name, "tenant_admin")
     return tenant, token
@@ -72,9 +73,9 @@ async def reissue_invite_for(tenant_id: str, membership_id: str) -> str:
     working login into a company that already runs itself, i.e. access to its data, so that company's own admin re-invites instead."""
     with repo.tenant_context(tenant_id):
         m = await repo.get("memberships", membership_id)
-        has_admin = await repo.count("memberships", {"role": "tenant_admin", "status": "active"}) > 0
+        has_admin = await repo.count("memberships", {"role": {"$in": MANAGERS}, "status": "active"}) > 0
     if not m or m["status"] != "invited":
         raise ValueError("no pending invite for that member")
-    if m["role"] != "tenant_admin" or has_admin:
-        raise ValueError("this company already has an active admin: ask them to re-invite from their Team page")
+    if m["role"] not in MANAGERS or has_admin:
+        raise ValueError("this company already has an active Manager: ask them to re-invite from their Team page")
     return await _new_invite_token(m)

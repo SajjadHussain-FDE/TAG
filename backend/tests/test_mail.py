@@ -45,10 +45,9 @@ async def test_switches_are_owner_only_and_admin_sees_no_token(client, w):
     assert (await client.patch(f"/api/mailboxes/{mid}", headers=w["HA"], json={"send_enabled": False})).status_code == 404
     rows = (await client.get("/api/mailboxes", headers=w["HA"])).json()
     assert rows and "token_enc" not in rows[0] and rows[0]["mine"] is False
-    assert (await client.get("/api/mailboxes", headers=w["HM"])).json() == []
+    assert (await client.get("/api/mailboxes", headers=w["HM"])).json() == rows  # "Manager" and admin are one role
     assert (await client.patch(f"/api/mailboxes/{mid}", headers=w["H"], json={"send_enabled": False})).json()["send_enabled"] is False
-    assert (await client.delete(f"/api/mailboxes/{mid}", headers=w["HM"])).status_code == 404
-    assert (await client.delete(f"/api/mailboxes/{mid}", headers=w["HA"])).status_code == 200  # an admin may cut it off
+    assert (await client.delete(f"/api/mailboxes/{mid}", headers=w["HM"])).status_code == 200  # a Manager may cut it off
     with repo.tenant_context(w["tid"]):
         assert (await repo.get("mailboxes", mid))["token_enc"] == ""
 

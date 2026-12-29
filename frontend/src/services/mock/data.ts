@@ -6,7 +6,7 @@ const ago = (days: number, hours = 0) => new Date(Date.now() - (days * 24 + hour
 export const CUSTOMERS = ['ABC Bank', 'Globex Retail', 'Nordwind Insurance']
 
 const jd = (id: string, o: Partial<Jd> & Pick<Jd, 'customer' | 'title' | 'status'>): Jd => ({
-  id, minExp: 5, maxExp: 8, location: 'Hyderabad', workMode: 'Hybrid', mandatory: [], preferred: [], fileName: '', jdText: '', roleDomain: '', certifications: [], qualification: '', sample: true,
+  id, minExp: 5, maxExp: 8, location: 'Hyderabad', workMode: 'Hybrid', mandatory: [], preferred: [], fileName: '', jdText: '', roleDomain: '', summary: '', domainNote: '', certifications: [], qualification: '', sample: true,
   version: 1, recruiter: 'Asha Rao', updatedAt: ago(2), evaluated: 0, shortlisted: 0, ...o,
 })
 

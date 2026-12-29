@@ -8,6 +8,7 @@ import { Inbox, Review } from '@/pages/Approvals'
 import Dashboard from '@/pages/Dashboard'
 import { DocumentList, GeneratePdf } from '@/pages/Documents'
 import Format from '@/pages/Format'
+import Tracker from '@/pages/Tracker'
 import { JdDetail, JdEdit, JdList } from '@/pages/Jds'
 import Login from '@/pages/Login'
 import Mailboxes, { MailboxCallback } from '@/pages/Mailboxes'
@@ -48,6 +49,7 @@ function Product() {
         <Route path="/matching/:jdId/:candidateId" element={<MatchDetail />} />
         <Route path="/matching/:jdId/:candidateId/validation" element={<Validation />} />
         <Route path="/format/:jdId" element={<Format />} />
+        <Route path="/tracker/:jdId" element={<Tracker />} />
         <Route path="/optimization" element={<ResumeList />} />
         <Route path="/optimization/:resumeId" element={<Builder />} />
         <Route path="/approvals" element={<Inbox />} />

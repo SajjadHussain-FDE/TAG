@@ -4,15 +4,19 @@ export type JdStatus = 'Draft' | 'Validated' | 'Active' | 'Closed'
 export interface JdInput {
   customer: string; title: string; minExp: number | null; maxExp: number | null; location: string; workMode: string
   mandatory: string[]; preferred: string[]; status: JdStatus; fileName: string
-  jdText: string; roleDomain: string; certifications: string[]; qualification: string
+  jdText: string; roleDomain: string; summary: string; domainNote: string; certifications: string[]; qualification: string
 }
 export interface Jd extends JdInput {
   id: string; version: number; recruiter: string; updatedAt: string; evaluated: number; shortlisted: number
+  /** `recruiter` is the owner's name. Sample records lack these, and unassigned jobs have no ownerId. */
+  ownerId?: string; lastWorked?: { id: string; name: string; at: string }; workedBy?: string[]
+  /** How far the job has got; sample records have none. */
+  stage?: 'Key skills' | 'Resumes uploaded' | 'Ranked' | 'Formatted' | 'Closed'
   /** Built-in demo record: read-only, not stored on the server. */
   sample?: boolean
 }
 /** What the AI read from a JD. Anything it could not back with the JD's own words is blank or only suggested. */
-export interface Extraction extends Pick<Jd, 'title' | 'roleDomain' | 'mandatory' | 'preferred' | 'minExp' | 'maxExp' | 'location' | 'workMode' | 'certifications' | 'qualification'> {
+export interface Extraction extends Pick<Jd, 'title' | 'roleDomain' | 'summary' | 'domainNote' | 'mandatory' | 'preferred' | 'minExp' | 'maxExp' | 'location' | 'workMode' | 'certifications' | 'qualification'> {
   suggested: string[]; warnings: string[]
   /** skill, certification or qualification -> the JD sentence it came from */
   evidence: Record<string, string>
@@ -39,7 +43,7 @@ export interface Candidate {
   /** The uploaded document's text. Immutable. */
   original: ResumeText
   /** Set on uploaded resumes; the built-in sample candidates have none of these. */
-  jdId?: string; jdTitle?: string; error?: string; warnings?: string[]; profile?: Profile | null
+  jdId?: string; jdTitle?: string; jdDeleted?: boolean; error?: string; warnings?: string[]; profile?: Profile | null
 }
 export interface UploadResult { items: Candidate[]; skipped: { name: string; reason: string }[] }
 
@@ -57,11 +61,12 @@ export interface Match {
   selected?: boolean
 }
 export interface RankedMatch extends Match { candidate: Candidate }
+export type TrackerField = 'name' | 'phone' | 'email' | 'role' | 'totalExp' | 'relevantExp' | 'employer' | 'noticePeriod' | 'location' | 'preferredLocation' | 'ctc' | 'ectc' | 'rateCard'
+export type TrackerRow = Record<TrackerField, string> & { candidateId: string }
 export interface Formatted { candidateId: string; name: string; status: '' | 'Queued' | 'Working' | 'Done' | 'Failed'; error: string; changes: number; unpolished: number; fileName: string }
 export interface ProfileLine { id: number; kind: 'para' | 'bullet' | 'job' | 'sub'; text: string; original: string; changed: boolean; undone: boolean; flag: boolean }
 export interface ProfilePreview { name: string; fileName: string; sections: { title: string; blocks: ProfileLine[] }[]; left: string[]; unpolished: number }
 export interface RankingState { pending: number; failed: { id: string; name: string; error: string }[]; unranked: number; stale: number }
-export interface MatchQuery { band?: '85' | '70' | '50' | '0' | ''; mandatoryOnly?: boolean; location?: string; minExp?: number; sort?: 'score' | 'experience' }
 
 export type Severity = 'High' | 'Medium' | 'Low'
 export type Resolution = 'Open' | 'Confirmed' | 'Corrected' | 'Dismissed'
@@ -92,11 +97,11 @@ export interface PdfOptions { branding: boolean; pageNumbers: boolean; store: bo
 export interface Pdf { id: string; fileName: string; generatedAt: string; version: number; checksum: string; options: PdfOptions }
 export interface DocumentView { resume: ResumeView; fileName: string; approvalVersion: number | null; pdf?: Pdf }
 
-export interface DashboardQuery { days?: number; customer?: string; recruiter?: string; status?: JdStatus | '' }
+export interface DashboardQuery { days?: number; customer?: string; status?: JdStatus | '' }
 export interface Dashboard {
   kpis: { activeJds: number; resumesProcessed: number; above85: number; pendingApprovals: number }
   distribution: { band: string; count: number }[]
   queue: { label: string; to: string }[]
-  activity: { jdId: string; title: string; evaluated: number; shortlisted: number; updatedAt: string; status: JdStatus }[]
-  customers: string[]; recruiters: string[]
+  activity: { jdId: string; title: string; evaluated: number; shortlisted: number; updatedAt: string; status: JdStatus | NonNullable<Jd['stage']> }[]
+  customers: string[]
 }

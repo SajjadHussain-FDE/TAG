@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { papi, when, type Company } from './api'
+import { roleLabel } from '@/lib/api'
 
 const SIZE = 25
 const tone = { active: 'bg-green-100 text-green-700', suspended: 'bg-red-100 text-red-700', invited: 'bg-amber-100 text-amber-700', deactivated: 'bg-slate-200 text-slate-600' } as const
@@ -30,7 +31,7 @@ export default function Companies() {
         <h1 className="text-xl font-semibold">Companies</h1>
         <Button onClick={() => setCreating(true)}><Plus /> New company</Button>
       </div>
-      <p className="mb-4 text-sm text-muted-foreground">Onboard a company by creating it with its first admin. That admin then invites their own team. You see counts only, never their data.</p>
+      <p className="mb-4 text-sm text-muted-foreground">Onboard a company by creating it with its first Manager. That Manager then invites their own team. You see counts only, never their data.</p>
       <Card className="p-0">
         <Table>
           <TableHeader>
@@ -73,7 +74,7 @@ export default function Companies() {
 function InviteLink({ url, days }: { url: string; days: number }) {
   return (
     <div className="grid gap-2">
-      <Label htmlFor="inv">Admin invite link (shown once, valid {days} days). Send it to the admin yourself.</Label>
+      <Label htmlFor="inv">Manager invite link (shown once, valid {days} days). Send it to the Manager yourself.</Label>
       <div className="flex gap-2">
         <Input id="inv" readOnly value={url} onFocus={(e) => e.currentTarget.select()} />
         <Button variant="outline" size="icon" aria-label="Copy invite link" onClick={() => navigator.clipboard.writeText(url).then(() => toast.success('Copied'))}><Copy /></Button>
@@ -100,13 +101,13 @@ function CreateDialog({ open, onOpenChange, onDone }: { open: boolean; onOpenCha
       <DialogContent>
         <DialogHeader>
           <DialogTitle>New company</DialogTitle>
-          <DialogDescription>Creates the company and invites its first Tenant Admin.</DialogDescription>
+          <DialogDescription>Creates the company and invites its first Manager.</DialogDescription>
         </DialogHeader>
         {invite ? <InviteLink url={invite.url} days={invite.days} /> : (
           <div className="grid gap-3">
             <div className="grid gap-1.5"><Label htmlFor="cn">Company name</Label><Input id="cn" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></div>
-            <div className="grid gap-1.5"><Label htmlFor="ce">Admin email</Label><Input id="ce" type="email" value={f.admin_email} onChange={(e) => setF({ ...f, admin_email: e.target.value })} /></div>
-            <div className="grid gap-1.5"><Label htmlFor="cm">Admin name (optional)</Label><Input id="cm" value={f.admin_name} onChange={(e) => setF({ ...f, admin_name: e.target.value })} /></div>
+            <div className="grid gap-1.5"><Label htmlFor="ce">Manager email</Label><Input id="ce" type="email" value={f.admin_email} onChange={(e) => setF({ ...f, admin_email: e.target.value })} /></div>
+            <div className="grid gap-1.5"><Label htmlFor="cm">Manager name (optional)</Label><Input id="cm" value={f.admin_name} onChange={(e) => setF({ ...f, admin_name: e.target.value })} /></div>
           </div>
         )}
         <DialogFooter>
@@ -144,7 +145,7 @@ function DetailDialog({ id, onClose }: { id: string | null; onClose: () => void 
               {data.members_list.map((m) => (
                 <TableRow key={m.id}>
                   <TableCell>{m.name}<div className="text-xs text-muted-foreground">{m.email}</div></TableCell>
-                  <TableCell>{m.role === 'tenant_admin' ? 'Tenant admin' : 'Recruiter'}</TableCell>
+                  <TableCell>{roleLabel(m.role)}</TableCell>
                   <TableCell><Badge variant="secondary" className={`capitalize ${tone[m.status]}`}>{m.status}</Badge></TableCell>
                   <TableCell>{when(m.last_login_at)}</TableCell>
                   <TableCell className="text-right">

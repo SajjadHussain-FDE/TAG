@@ -10,8 +10,9 @@ from .activity import audit
 from .auth import require_role
 from .db import ser
 from .paging import PageParams, envelope
+from .permissions import MANAGERS
 
-router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_role("tenant_admin"))])
+router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_role(*MANAGERS))])
 
 Role = Literal["tenant_admin", "manager", "recruiter"]
 
@@ -34,9 +35,9 @@ async def _member(mid: str) -> dict:
 
 
 async def _keep_an_admin(m: dict) -> None:
-    """A tenant must always have at least one active admin who can manage it."""
-    if m["role"] == "tenant_admin" and m["status"] == "active" and await repo.count("memberships", {"role": "tenant_admin", "status": "active"}) <= 1:
-        raise HTTPException(409, "A tenant must keep at least one active Tenant Admin")
+    """A tenant must always have at least one active Manager."""
+    if m["role"] in MANAGERS and m["status"] == "active" and await repo.count("memberships", {"role": {"$in": MANAGERS}, "status": "active"}) <= 1:
+        raise HTTPException(409, "A team must keep at least one active Manager")
 
 
 def _iso(d) -> str | None:
@@ -74,9 +75,9 @@ async def invite(body: InviteIn):
 @router.patch("/members/{mid}")
 async def set_role(mid: str, body: RoleIn):
     m = await _member(mid)
-    if body.role != "tenant_admin":
+    if body.role not in MANAGERS:
         await _keep_an_admin(m)
-    if body.role == "manager" and m["status"] != "active":
+    if body.role in MANAGERS and m["status"] != "active":
         raise HTTPException(409, "Only active members can be made Manager")
     await repo.update("memberships", {"_id": mid}, {"role": body.role})
     await audit("member.role", "membership", mid, {"from": m["role"], "to": body.role})

@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { buttonClass, Bar, Choice, downloadCsv, Empty, Mock, PageHeader, Panel, Query, Status, TextLink, useRole, when } from '@/components/app/kit'
+import { buttonClass, Bar, Choice, downloadCsv, Empty, JdPeople, Mock, PageHeader, Panel, Query, Status, TextLink, useRole, when } from '@/components/app/kit'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -12,15 +12,16 @@ import { Label } from '@/components/ui/label'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import {
-  assignFollowUp, createResume, getMatch, listIssues, listMatches, listScoredJds, resolveIssue, runFormatting, runMatching, selectCandidates,
-  type Category, type Evidence, type Issue, type MatchQuery, type RankedMatch, type Resolution,
+  assignFollowUp, createResume, getMatch, listIssues, listMatches, listScoredJds, resolveIssue, runMatching, selectCandidates,
+  type Category, type Evidence, type Issue, type RankedMatch, type Resolution,
 } from '@/services'
 
 const CATEGORIES: [Category, string, string][] = [
   ['technical', 'Technical skills', '#2266be'], ['experience', 'Experience', '#2aa7bc'], ['responsibilities', 'Responsibilities', '#7054bf'],
   ['domain', 'Domain', '#1a9662'], ['education', 'Education', '#2266be'], ['certifications', 'Certifications', '#e09522'],
 ]
-const bandLabel = (s: number) => (s > 85 ? 'Excellent match' : s >= 70 ? 'Good match' : s >= 50 ? 'Partial match' : 'Weak match')
+const fitOf = (score: number) => (score >= 70 ? 'Good fit' : score >= 50 ? 'Partial fit' : 'Not relevant')
+const FITS: Record<string, string> = { good: 'Good fit', partial: 'Partial fit', none: 'Not relevant' }
 const MockScore = () => <Mock>Mock score</Mock>
 
 export function Ranked() {
@@ -43,86 +44,67 @@ function NewestJob() {
 
 function JobRanking({ jdId }: { jdId: string }) {
   const [params, setParams] = useSearchParams()
-  const go = useNavigate()
   const qc = useQueryClient()
   const { canExport } = useRole()
-  const [picked, setPicked] = useState<string[]>([])
+  const [local, setLocal] = useState<string[]>([]) // sample jobs have no server record to hold a selection
   const [comparing, setComparing] = useState(false)
   const get = (k: string) => params.get(k) ?? ''
-  const q: MatchQuery = {
-    band: get('band') as MatchQuery['band'], mandatoryOnly: get('pass') === '1', location: get('location'),
-    minExp: Number(get('minExp')) || 0, sort: get('sort') === 'experience' ? 'experience' : 'score',
-  }
   const set = (key: string, value: string) => setParams((p) => { if (value) p.set(key, value); else p.delete(key); return p }, { replace: true })
-  const jds = useQuery({ queryKey: ['scored-jds', jdId], queryFn: () => listScoredJds(jdId) })
-  const query = useQuery({
-    queryKey: ['matches', jdId, q], queryFn: () => listMatches(jdId, q), placeholderData: keepPreviousData,
-    refetchInterval: (s) => (s.state.data?.pending ? 3000 : false),
-  })
+  const key = ['matches', jdId]
+  const query = useQuery({ queryKey: key, queryFn: () => listMatches(jdId), refetchInterval: (s) => (s.state.data?.pending ? 3000 : false) })
+  const data = query.data
+  const sample = !!data?.jd.sample
+  const all = data?.items ?? []
+  const isPicked = (m: RankedMatch) => (sample ? local.includes(m.candidateId) : !!m.selected)
+  const chosen = all.filter(isPicked) // from everyone, so a filter never drops a selection
+  const byPlace = all.filter((m) => (!get('location') || m.candidate.location === get('location')) && m.candidate.experience >= (Number(get('minExp')) || 0))
+  const inTab = (m: RankedMatch, tab: string) => !tab || (tab === 'selected' ? isPicked(m) : fitOf(m.score) === FITS[tab])
+  const rows = byPlace.filter((m) => inTab(m, get('fit')))
+    .sort((a, b) => (get('sort') === 'experience' ? b.candidate.experience - a.candidate.experience : b.score - a.score))
+
   const run = useMutation({
     mutationFn: () => runMatching(jdId),
     onSuccess: (n) => {
-      toast.success(!n ? 'Everything is already ranked' : data?.jd.sample ? `Mock matching scored ${n} new candidate(s)` : `Ranking ${n} resume(s)…`)
+      toast.success(!n ? 'Everything is already ranked' : sample ? `Mock matching scored ${n} new candidate(s)` : `Ranking ${n} resume(s)…`)
       qc.invalidateQueries()
     },
     onError: (e) => toast.error(e.message),
   })
-  const data = query.data
-  const selectedView = get('view') === 'selected'
-  const rows = data?.items.filter((m) => !selectedView || m.selected) ?? []
-  const chosen = rows.filter((m) => picked.includes(m.candidateId))
+  const mark = (id: string, on: boolean) => qc.setQueryData<Awaited<ReturnType<typeof listMatches>>>(key,
+    (d) => d && { ...d, items: d.items.map((m) => (m.candidateId === id ? { ...m, selected: on } : m)) })
   const select = useMutation({
-    mutationFn: (selected: boolean) => selectCandidates(jdId, chosen.map((m) => m.candidateId), selected),
-    onSuccess: (_, selected) => {
-      setPicked([])
-      qc.invalidateQueries()
-      if (selected) {
-        runFormatting(jdId).catch(() => {}) // a head start; step 6 asks again and shows any problem
-        go(`/matching/${jdId}?view=selected`)
-      }
-    },
-    onError: (e) => toast.error(e.message),
+    mutationKey: ['select', jdId],
+    scope: { id: `select-${jdId}` }, // one at a time, so a quick tick and untick arrive in that order
+    mutationFn: ({ id, on }: { id: string; on: boolean }) => selectCandidates(jdId, [id], on),
+    onMutate: async ({ id, on }) => { await qc.cancelQueries({ queryKey: key }); mark(id, on) },
+    onError: (e, { id, on }) => { mark(id, !on); toast.error(e.message) },
+    onSettled: () => { if (qc.isMutating({ mutationKey: ['select', jdId] }) === 1) qc.invalidateQueries() },
   })
-  const exportShortlist = (rows: RankedMatch[]) => downloadCsv(`${data?.jd.sample ? 'mock-' : ''}shortlist-${jdId}.csv`, [
-    ['Candidate', 'Experience (yrs)', 'Location', 'Score', 'Mandatory'],
-    ...rows.map((m) => [m.candidate.name, m.candidate.experience, m.candidate.location, m.score, m.mandatory]),
+  const saving = useIsMutating({ mutationKey: ['select', jdId] }) > 0
+  const tick = (id: string, on: boolean) => {
+    if (sample) setLocal((p) => (on ? [...p, id] : p.filter((x) => x !== id)))
+    else select.mutate({ id, on })
+  }
+  const exportShortlist = (list: RankedMatch[]) => downloadCsv(`${sample ? 'mock-' : ''}shortlist-${jdId}.csv`, [
+    ['Candidate', 'Experience (yrs)', 'Location', 'Score', 'Fit', 'Mandatory'],
+    ...list.map((m) => [m.candidate.name, m.candidate.experience, m.candidate.location, m.score, fitOf(m.score), m.mandatory]),
   ])
+  const next = `Next: format & optimize`
+
   return (
     <>
-      <PageHeader title={selectedView ? 'Selected candidates' : 'AI ranking'}
-        sub={data ? <>{data.jd.id} | {data.jd.title} | version {data.jd.version} | {data.scored} candidates ranked {data.jd.sample && <MockScore />}</> : 'Ranked candidates per job description.'}
-        actions={<>
-          {data?.jd.status === 'Active' && <Button className="self-end" onClick={() => run.mutate()} disabled={run.isPending}>{data.jd.sample ? 'Run matching (Mock)' : 'Rank again'}</Button>}
-          <Choice label="Job description" value={jdId} onChange={(v) => { setPicked([]); go(`/matching/${v}`) }}
-            options={(jds.data ?? []).map((j) => ({ value: j.id, label: `${j.id} · ${j.title} (v${j.version})` }))} />
-          <Button variant="outline" className="self-end" disabled={chosen.length < 2} onClick={() => setComparing(true)}>Compare ({chosen.length})</Button>
-          {canExport && <Button variant="outline" className="self-end" disabled={!data?.items.length} onClick={() => exportShortlist(chosen.length ? chosen : rows)}>Export shortlist</Button>}
-          {data && !data.jd.sample && (selectedView
-            ? <>
-              <Button variant="outline" className="self-end" disabled={!chosen.length || select.isPending} onClick={() => select.mutate(false)}>Remove ({chosen.length})</Button>
-              {rows.length > 0 && <Link to={`/format/${jdId}`} className={buttonClass({ className: 'self-end' })}>Next: format & optimize</Link>}
-            </>
-            : <Button className="self-end" disabled={!chosen.length || select.isPending} onClick={() => select.mutate(true)}>Select ({chosen.length})</Button>)}
-        </>} />
-      {!selectedView && <div className="mb-3 flex flex-wrap items-end gap-3">
-        <Choice label="Score band" value={get('band')} onChange={(v) => set('band', v)} all="All scores"
-          options={[{ value: '85', label: 'Above 85%' }, { value: '70', label: '70–85%' }, { value: '50', label: '50–69%' }, { value: '0', label: 'Below 50%' }]} />
-        <Choice label="Location" value={get('location')} onChange={(v) => set('location', v)} all="Any location" options={data?.locations ?? []} />
-        <Choice label="Min experience" value={get('minExp')} onChange={(v) => set('minExp', v)} all="Any"
-          options={['5', '7', '9'].map((v) => ({ value: v, label: `${v}+ years` }))} />
-        <Choice label="Sort by" value={q.sort!} onChange={(v) => set('sort', v)} options={[{ value: 'score', label: 'Score' }, { value: 'experience', label: 'Experience' }]} />
-        <label className="flex h-8 items-center gap-2 text-sm">
-          <Checkbox checked={q.mandatoryOnly} onCheckedChange={(v) => set('pass', v === true ? '1' : '')} /> Mandatory pass only
-        </label>
-      </div>}
-      {data && !data.jd.sample && (
+      <PageHeader title="Ranking & selection"
+        sub={data ? <>{data.jd.id} · {data.jd.title} · {data.scored} ranked {sample && <MockScore />}</> : 'Ranked candidates per job description.'}
+        actions={data?.jd.status === 'Active' && <Button variant="outline" onClick={() => run.mutate()} disabled={run.isPending}>{sample ? 'Run matching (Mock)' : 'Rank again'}</Button>} />
+      <JdPeople jdId={jdId} />
+      {data && !sample && (
         <div className="mb-3 grid gap-2 text-sm empty:hidden">
           {data.pending > 0 && <p role="status" className="rounded-lg bg-[#eef4fd] px-4 py-2">Working on {data.pending} resume(s)…</p>}
           {data.stale + data.unranked > 0 && (
             <p className="rounded-lg bg-amber-100 px-4 py-2">
               {data.stale > 0 && `${data.stale} score(s) are out of date because the job changed. `}
               {data.unranked > 0 && `${data.unranked} resume(s) are not ranked yet. `}
-              {data.jd.status === 'Active' ? 'Use “Rank again”.' : 'Activate the job to rank.'}
+              {data.jd.status === 'Active' ? 'Use “Rank again”.' : data.jd.status === 'Closed' ? 'Reopen the job to rank.' : 'To rank, open the job and click Next.'}
             </p>
           )}
           {data.failed.length > 0 && (
@@ -132,47 +114,72 @@ function JobRanking({ jdId }: { jdId: string }) {
           )}
         </div>
       )}
-      <Query query={query} isEmpty={() => !rows.length} empty={
-        selectedView
-          ? <Empty text="Nobody is selected yet. Tick the best candidates in the ranking and press Select."><Link to={`/matching/${jdId}`} className={buttonClass()}>Go to ranking</Link></Empty>
-          : data?.scored
-          ? <Empty text="No candidates match these filters."><Button variant="outline" onClick={() => setParams({}, { replace: true })}>Clear filters</Button></Empty>
-          : data && data.jd.status !== 'Active'
-            ? <Empty text={`${jdId} is ${data.jd.status}. Activate it to run matching.`}><Link to={`/jds/${jdId}`} className={buttonClass()}>Open {jdId}</Link></Empty>
-            : <Empty text="No candidates are ranked for this job yet. Upload resumes for it and they are ranked automatically.">
-              <Link to={`/resumes?tab=upload&jd=${jdId}`} className={buttonClass({ variant: 'outline' })}>Upload resumes</Link>
-            </Empty>
+      <Query query={query} isEmpty={(d) => !d.items.length} empty={
+        data && data.jd.status !== 'Active'
+          ? <Empty text={data.jd.status === 'Closed' ? `${jdId} is closed. Reopen it to rank.` : `${jdId} is not started yet. Open it and click Next.`}><Link to={`/jds/${jdId}`} className={buttonClass()}>Open {jdId}</Link></Empty>
+          : <Empty text="No candidates are ranked for this job yet. Upload resumes for it and they are ranked automatically.">
+            <Link to={`/resumes?tab=upload&jd=${jdId}`} className={buttonClass({ variant: 'outline' })}>Upload resumes</Link>
+          </Empty>
       }>
         {(d) => (
-          <Card className="p-0">
-            <Table>
-              <TableHeader><TableRow>
-                <TableHead className="w-10"><span className="sr-only">Select</span></TableHead><TableHead>Candidate</TableHead><TableHead>Location</TableHead>
-                <TableHead>Experience</TableHead><TableHead>Score</TableHead><TableHead>Confidence</TableHead><TableHead>Mandatory</TableHead><TableHead>Gaps</TableHead>
-              </TableRow></TableHeader>
-              <TableBody>{rows.map((m) => (
-                <TableRow key={m.candidateId}>
-                  <TableCell>
-                    <Checkbox aria-label={`Select ${m.candidate.name}`} checked={picked.includes(m.candidateId)}
-                      onCheckedChange={(v) => setPicked(v === true ? [...picked, m.candidateId] : picked.filter((x) => x !== m.candidateId))} />
-                  </TableCell>
-                  <TableCell><TextLink to={`/matching/${jdId}/${m.candidateId}`}>{m.candidate.name}</TextLink>{m.selected && !selectedView && <span className="ml-2"><Status value="Pass" label="Selected" /></span>}<div className="text-xs text-muted-foreground">{m.candidate.role}</div></TableCell>
-                  <TableCell>{m.candidate.location}</TableCell>
-                  <TableCell>{m.candidate.experience ? `${m.candidate.experience} yrs` : '—'}</TableCell>
-                  <TableCell className="font-semibold">{m.score}%{m.stale && <div className="text-xs font-normal text-amber-700">out of date</div>}</TableCell>
-                  <TableCell>{m.confidence ?? '—'}</TableCell>
-                  <TableCell><Status value={m.mandatory} /></TableCell>
-                  <TableCell className="max-w-72 truncate text-muted-foreground" title={m.gaps.join(', ')}>{m.gaps.join(', ') || 'None'}</TableCell>
-                </TableRow>
-              ))}</TableBody>
-            </Table>
-            <p className="border-t px-4 py-2 text-xs text-muted-foreground">Showing {rows.length} of {d.scored}{d.jd.sample ? ' sample profiles' : ''}. The score is advisory; the recruiter decides.</p>
-          </Card>
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div role="group" aria-label="Show" className="flex flex-wrap gap-1 rounded-lg bg-muted p-1">
+                {[['', 'All'], ...Object.entries(FITS), ['selected', 'Selected']].map(([tab, label]) => (
+                  <Button key={tab} type="button" size="sm" variant={get('fit') === tab ? 'default' : 'ghost'} aria-pressed={get('fit') === tab} onClick={() => set('fit', tab)}>
+                    {label} ({byPlace.filter((m) => inTab(m, tab)).length})
+                  </Button>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-end gap-3">
+                <Choice label="Location" value={get('location')} onChange={(v) => set('location', v)} all="Any location" options={d.locations} />
+                <Choice label="Min experience" value={get('minExp')} onChange={(v) => set('minExp', v)} all="Any"
+                  options={['5', '7', '9'].map((v) => ({ value: v, label: `${v}+ years` }))} />
+                <Choice label="Sort by" value={get('sort') || 'score'} onChange={(v) => set('sort', v)} options={[{ value: 'score', label: 'Score' }, { value: 'experience', label: 'Experience' }]} />
+              </div>
+            </div>
+            <Card className="p-0">
+              <Table>
+                <TableHeader><TableRow>
+                  <TableHead className="w-10"><span className="sr-only">Select</span></TableHead><TableHead>Candidate</TableHead><TableHead>Location</TableHead>
+                  <TableHead>Experience</TableHead><TableHead>Fit</TableHead><TableHead>Gaps</TableHead>
+                </TableRow></TableHeader>
+                <TableBody>{rows.map((m) => (
+                  <TableRow key={m.candidateId} data-state={isPicked(m) ? 'selected' : undefined}>
+                    <TableCell><Checkbox aria-label={`Select ${m.candidate.name}`} checked={isPicked(m)} onCheckedChange={(v) => tick(m.candidateId, v === true)} /></TableCell>
+                    <TableCell><TextLink to={`/matching/${jdId}/${m.candidateId}`}>{m.candidate.name}</TextLink><div className="text-xs text-muted-foreground">{m.candidate.role}</div></TableCell>
+                    <TableCell>{m.candidate.location}</TableCell>
+                    <TableCell>{m.candidate.experience ? `${m.candidate.experience} yrs` : '—'}</TableCell>
+                    <TableCell>
+                      <Status value={fitOf(m.score)} /><span className="ml-2 font-semibold">{m.score}%</span>
+                      {m.stale && <div className="text-xs text-amber-700">out of date</div>}
+                    </TableCell>
+                    <TableCell className="max-w-80 truncate text-muted-foreground" title={m.gaps.join(', ')}>{m.gaps.join(', ') || 'None'}</TableCell>
+                  </TableRow>
+                ))}</TableBody>
+              </Table>
+              {!rows.length && (
+                <div className="flex flex-col items-center gap-2 p-6 text-sm text-muted-foreground">
+                  No candidates in this view.
+                  <Button variant="outline" size="sm" onClick={() => setParams({}, { replace: true })}>Show all</Button>
+                </div>
+              )}
+              <p className="border-t px-4 py-2 text-xs text-muted-foreground">Showing {rows.length} of {d.scored}{sample ? ' sample profiles' : ''}. The score is advisory; the recruiter decides.</p>
+            </Card>
+            <Card className="sticky bottom-3 z-10 flex-row flex-wrap items-center justify-end gap-2 p-3 shadow-md">
+              <span role="status" className="mr-auto text-sm font-medium">{chosen.length} selected</span>
+              <Button variant="outline" disabled={chosen.length < 2} onClick={() => setComparing(true)}>Compare</Button>
+              {canExport && <Button variant="outline" disabled={!chosen.length && !rows.length} onClick={() => exportShortlist(chosen.length ? chosen : rows)}>Export shortlist</Button>}
+              {!sample && (chosen.length && !saving
+                ? <Link to={`/format/${jdId}`} className={buttonClass()}>{next}</Link>
+                : <Button disabled>{next}</Button>)}
+            </Card>
+          </div>
         )}
       </Query>
       <Dialog open={comparing} onOpenChange={setComparing}>
-        <DialogContent className="sm:max-w-3xl">
-          <DialogHeader><DialogTitle>Compare candidates</DialogTitle><DialogDescription>{data?.jd.sample ? 'Mock scores' : 'Scores'} for {jdId}.</DialogDescription></DialogHeader>
+        <DialogContent className="max-h-[80vh] overflow-auto sm:max-w-3xl">
+          <DialogHeader><DialogTitle>Compare candidates</DialogTitle><DialogDescription>{sample ? 'Mock scores' : 'Scores'} for {jdId}.</DialogDescription></DialogHeader>
           <Table>
             <TableHeader><TableRow><TableHead>Category</TableHead>{chosen.map((m) => <TableHead key={m.candidateId}>{m.candidate.name}</TableHead>)}</TableRow></TableHeader>
             <TableBody>
@@ -215,8 +222,8 @@ export function MatchDetail() {
           <div className="grid gap-4">
             <div className="grid gap-4 lg:grid-cols-[16rem_1fr]">
               <Card className="items-center justify-center gap-2 bg-[#eef4fd] p-5">
-                <span className="text-4xl font-bold text-[#1a9662]">{m.score}%</span>
-                <span className="text-sm font-semibold text-[#1a9662]">{bandLabel(m.score)}</span>
+                <span className="text-4xl font-bold text-sidebar">{m.score}%</span>
+                <Status value={fitOf(m.score)} />
                 <span className="text-xs text-muted-foreground">Mandatory skills: <Status value={m.mandatory} /></span>
                 {m.confidence && <span className="text-xs text-muted-foreground">Confidence: {m.confidence}</span>}
               </Card>

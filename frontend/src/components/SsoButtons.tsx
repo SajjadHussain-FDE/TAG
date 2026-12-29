@@ -22,10 +22,10 @@ export function SsoButtons({ invite }: { invite?: string }) {
 }
 
 const SSO_ERRORS: Record<string, string> = {
-  no_account: 'No TAG account matches that Google/Microsoft account. Ask your admin for an invite, then use the invite link.',
+  no_account: 'No TAG account matches that Google/Microsoft account. Ask your Manager for an invite, then use the invite link.',
   email_unverified: "That Google/Microsoft account's email is not verified, so it can't be used for this invite. Set a password below instead.",
   email_mismatch: 'That account uses a different email than the invite was sent to.',
-  invite_invalid: 'This invite is invalid or already used. Ask your admin for a new one.',
+  invite_invalid: 'This invite is invalid or already used. Ask your Manager for a new one.',
   identity_in_use: 'That Google/Microsoft account is already linked to another TAG user.',
   denied: 'Sign-in was cancelled.',
   expired: 'The sign-in took too long or was opened in a different browser. Please try again.',

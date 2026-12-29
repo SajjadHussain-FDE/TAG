@@ -29,13 +29,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!token.get()) return
-    api.me().then((who) => { setStoreOwner(who.tenant.id); setMe(who) }).catch(() => token.clear()).finally(() => setLoading(false))
+    api.me().then((who) => { setStoreOwner(who.tenant.id, who.user.id); setMe(who) }).catch(() => token.clear()).finally(() => setLoading(false))
   }, [])
 
   const completeLogin = useCallback(({ token: t, ...who }: LoginOut) => {
     qc.clear()
     token.set(t)
-    setStoreOwner(who.tenant.id)
+    setStoreOwner(who.tenant.id, who.user.id)
     setMe(who)
   }, [qc])
 

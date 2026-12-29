@@ -1,7 +1,7 @@
 /** In-browser stand-in for the database. Kept in sessionStorage so changes survive a refresh or a second sign-in in the same tab. */
 import { CANDIDATES, ISSUES, JDS, MATCHES, PDFS, RESUMES, SUBMISSIONS } from './data'
 
-// One copy per company: mock matches are keyed by JD number, and every company has its own JD-2001.
+// One copy per person: it caches their JDs, and every company has its own JD-2001.
 let KEY = 'intellitalent_mock_v2'
 
 const seed = () => ({
@@ -12,8 +12,8 @@ export type Db = ReturnType<typeof seed>
 
 let db: Db | null = null
 
-export function setStoreOwner(tenantId: string) {
-  KEY = `intellitalent_mock_v2:${tenantId}`
+export function setStoreOwner(tenantId: string, userId: string) {
+  KEY = `intellitalent_mock_v2:${tenantId}:${userId}`
   db = null
 }
 

@@ -6,8 +6,8 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from . import jobs, llm, repo, resume_parse, scoring, tenancy
-from .activity import audit
+from . import access, jobs, llm, repo, resume_parse, scoring, tenancy
+from .activity import audit, worked_on
 from .auth import get_principal
 from .db import now
 
@@ -101,23 +101,20 @@ async def _score(rid: str) -> None:
 
 
 async def counts(refs: list[str]) -> dict[str, dict]:
-    """ref -> {"evaluated": n, "shortlisted": n} for the JD screens."""
+    """ref -> {"evaluated", "shortlisted", "stage"} for the JD screens. `stage` is how far the job's resumes have got."""
+    ranked = {"$gt": ["$match.score", -1]}  # false when there is no score
     shortlisted = {"$and": [{"$gt": ["$match.score", SHORTLIST_ABOVE]}, {"$eq": ["$match.mandatory", "Pass"]}]}
+    formatted = {"$and": [{"$eq": ["$selected", True]}, {"$eq": ["$formatStatus", "Done"]}]}
+    total = lambda test: {"$sum": {"$cond": [test, 1, 0]}}
     rows = await repo.aggregate("resumes", [
-        {"$match": {"jd": {"$in": refs}, "match": {"$exists": True}}},
-        {"$group": {"_id": "$jd", "evaluated": {"$sum": 1}, "shortlisted": {"$sum": {"$cond": [shortlisted, 1, 0]}}}},
+        {"$match": {"jd": {"$in": refs}}},
+        {"$group": {"_id": "$jd", "evaluated": total(ranked), "shortlisted": total(shortlisted), "formatted": total(formatted)}},
     ])
-    return {r["_id"]: {"evaluated": r["evaluated"], "shortlisted": r["shortlisted"]} for r in rows}
+    return {r["_id"]: {"evaluated": r["evaluated"], "shortlisted": r["shortlisted"],
+                       "stage": "Formatted" if r["formatted"] else "Ranked" if r["evaluated"] else "Resumes uploaded"} for r in rows}
 
 
 # ---------- API ----------
-
-async def _jd(ref: str) -> dict:
-    j = await repo.find_one("jds", {"ref": ref})
-    if not j:
-        raise HTTPException(404, "Job description not found")
-    return j
-
 
 def _out(r: dict, key: str) -> dict:
     m = r["match"]
@@ -128,7 +125,7 @@ def _out(r: dict, key: str) -> dict:
 @router.get("/{jd}")
 async def ranked(jd: str):
     """shortcut: every result for the job in one answer (batches are ~100). Page it when a job gets many more."""
-    j = await _jd(jd)
+    j = await access.jd(jd)
     key = scoring.fingerprint(j)
     rows = await repo.find("resumes", {"jd": jd, "status": "Parsed"})
     items = sorted((_out(r, key) for r in rows if r.get("match")), key=lambda m: (GROUP[m["mandatory"]], -m["score"]))
@@ -144,7 +141,7 @@ async def ranked(jd: str):
 
 @router.get("/{jd}/{ref}")
 async def one(jd: str, ref: str):
-    j = await _jd(jd)
+    j = await access.jd(jd)
     r = await repo.find_one("resumes", {"jd": jd, "ref": ref})
     if not r or not r.get("match"):
         raise HTTPException(404, "This candidate has not been ranked for this job")
@@ -159,18 +156,22 @@ class Selection(BaseModel):
 @router.post("/{jd}/selection")
 async def select(jd: str, body: Selection):
     """The recruiter's pick for the next step. Only ranked resumes of this job can be picked."""
-    j = await _jd(jd)
+    j = await access.jd(jd)
     query = {"jd": jd, "ref": {"$in": body.ids}, "match": {"$exists": True}}
     updated = await repo.update_many("resumes", query, {"selected": body.selected})
     await audit("match.select" if body.selected else "match.unselect", "jd", j["_id"], {"resumes": body.ids})
+    if updated:
+        await worked_on(jd)
     return {"updated": updated}
 
 
 @router.post("/{jd}/run")
 async def run_matching(jd: str):
-    j = await _jd(jd)
+    j = await access.jd(jd)
     if j["status"] != "Active":
         raise HTTPException(409, "Activate this JD before matching")
     queued = await run(j)
     await audit("match.run", "jd", j["_id"], {"queued": queued})
+    if queued:
+        await worked_on(jd)
     return {"queued": queued}

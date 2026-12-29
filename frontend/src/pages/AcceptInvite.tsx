@@ -42,7 +42,7 @@ export default function AcceptInvite() {
       <Card className="w-full max-w-sm gap-4 p-6">
         <div className="flex items-center gap-2 text-lg font-semibold"><Sparkles className="size-5" /> Join your team on TAG</div>
         {!token ? (
-          <p className="text-sm text-red-600">This invite link is missing its token. Ask your admin for a new one.</p>
+          <p className="text-sm text-red-600">This invite link is missing its token. Ask your Manager for a new one.</p>
         ) : (
           <form onSubmit={submit} className="grid gap-3">
             <SsoButtons invite={token} />

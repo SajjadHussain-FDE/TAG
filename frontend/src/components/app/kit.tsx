@@ -1,12 +1,13 @@
 /** Small building blocks every product page shares. */
 import { useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import type { UseQueryResult } from '@tanstack/react-query'
+import { useQuery, type UseQueryResult } from '@tanstack/react-query'
 import { cn } from 'cn'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useAuth } from '@/lib/auth'
+import { getJd } from '@/services'
 
 /** For <Link>s that look like buttons. */
 export const buttonClass = (o?: Parameters<typeof buttonVariants>[0]) => cn(buttonVariants(o))
@@ -20,11 +21,8 @@ export const when = (iso: string) => new Date(iso).toLocaleString(undefined, { d
 /** UI gating only; the server must enforce this once decisions are real. */
 export function useRole() {
   const { me } = useAuth()
-  return {
-    name: me?.user.name || me?.user.email || 'You',
-    canDecide: me?.role === 'manager', // Administrators do not approve: the spec gives that to managers only
-    canExport: me?.role === 'manager' || me?.role === 'tenant_admin',
-  }
+  const isManager = me?.role === 'manager' || me?.role === 'tenant_admin' // one role, two stored names
+  return { name: me?.user.name || me?.user.email || 'You', isManager, canDecide: isManager, canExport: isManager, canClear: isManager }
 }
 
 export function PageHeader({ title, sub, actions }: { title: string; sub?: ReactNode; actions?: ReactNode }) {
@@ -88,12 +86,14 @@ export function Query<T>({ query, children, isEmpty, empty }: QueryProps<T>) {
 
 const TONES = {
   green: 'bg-green-100 text-green-800', blue: 'bg-blue-100 text-blue-800', amber: 'bg-amber-100 text-amber-800',
-  red: 'bg-red-100 text-red-800', grey: 'bg-slate-200 text-slate-700',
+  orange: 'bg-orange-100 text-orange-800', red: 'bg-red-100 text-red-800', grey: 'bg-slate-200 text-slate-700',
 }
 const STATUS_TONE: Record<string, keyof typeof TONES> = {
   Active: 'green', Parsed: 'green', Approved: 'green', Pass: 'green', Confirmed: 'green', Corrected: 'green', matched: 'green',
   Validated: 'blue', Pending: 'blue', 'Pending approval': 'blue', Low: 'blue', Uploaded: 'blue', Parsing: 'blue',
   Draft: 'amber', 'Duplicate review': 'amber', Partial: 'amber', partial: 'amber', Medium: 'amber', 'Changes requested': 'amber', Open: 'amber',
+  'Key skills': 'amber', 'Resumes uploaded': 'blue', Ranked: 'blue', Formatted: 'green',
+  'Good fit': 'green', 'Partial fit': 'orange', 'Not relevant': 'red',
   Failed: 'red', Fail: 'red', Rejected: 'red', High: 'red', missing: 'red',
 }
 
@@ -152,6 +152,18 @@ export function Confirm({ trigger, title, text, confirm = 'Confirm', onConfirm, 
         </DialogContent>
       </Dialog>
     </>
+  )
+}
+
+/** Who owns a job and who touched it last, so teammates don't work over each other unknowingly. */
+export function JdPeople({ jdId }: { jdId: string }) {
+  const { data: j } = useQuery({ queryKey: ['jd', jdId], queryFn: () => getJd(jdId) })
+  if (!j || j.sample) return null
+  return (
+    <p className="mb-3 text-sm text-muted-foreground">
+      Owner: <span className="font-medium text-foreground">{j.recruiter}</span>
+      {j.lastWorked && <> · Last worked: <span className="font-medium text-foreground">{j.lastWorked.name}</span>, {when(j.lastWorked.at)}</>}
+    </p>
   )
 }
 

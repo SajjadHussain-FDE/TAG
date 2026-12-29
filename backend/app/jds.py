@@ -1,6 +1,7 @@
 """Job descriptions: read a file, extract requirements with an LLM, and store the JDs a team shares.
 
 Nothing the model returns is trusted on its own: every value must be backed by a quote that really is in the JD (ground()).
+The exceptions are summary and domain_note: they are explanations in the AI's own words, and the UI says so.
 JSON is camelCase because these are the shapes frontend/src/services/types.ts already uses."""
 import asyncio
 import re
@@ -9,12 +10,13 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import files, llm, matching, repo, textio
-from .activity import audit
-from .auth import Principal, get_principal
+from . import access, files, llm, matching, repo, textio
+from .activity import audit, worked_on
+from .auth import Principal, get_principal, require_role
 from .db import new_id, now
 from .llm import Strict
 from .paging import PageParams, envelope
+from .permissions import MANAGERS
 from .textio import backed, norm
 
 router = APIRouter(prefix="/api/jds", dependencies=[Depends(get_principal)])
@@ -63,6 +65,8 @@ class Extracted(Strict):
     is_jd: bool
     title: str
     role_domain: str
+    summary: str
+    domain_note: str
     must_have: list[Item]
     good_to_have: list[Item]
     min_experience: float | None
@@ -86,6 +90,10 @@ Rules:
 - title is the role name exactly as the document writes it; "" if it names none.
 - must_have: required skills, at most the 8 most important. good_to_have: preferred or secondary skills.
 - role_domain: the job family, e.g. SDE, Product Manager, Cybersecurity, Talent Acquisition, Digital Marketing, Supply Chain Analyst.
+- summary: 2 or 3 short sentences in plain English on what this person does day to day, for a reader who does not know the field.
+  Use only what the document states.
+- domain_note: one plain sentence on what role_domain means and, if a similarly named job is often confused with this one, how they
+  differ (for example Product Manager and Project Manager). General knowledge is allowed for this field only.
 - Never guess. If something is not stated use null, "" or []. "5+ years" means min_experience 5 and max_experience null.
 - work_mode.term is Onsite, Hybrid, Remote or "".
 - warnings: short notes on anything a recruiter must check: contradictions, more than one role in the text, unclear requirements.
@@ -126,6 +134,7 @@ def ground(x: Extracted, text: str) -> dict:
     quote = norm(x.experience_quote)
     numbers = {float(n) for n in re.findall(r"\d+(?:\.\d+)?", quote)} if quote and quote in jd else set()
     low, high = (v if v is not None and v in numbers else None for v in (x.min_experience, x.max_experience))
+    low, high = (v if v is not None and 0 <= v <= 60 else None for v in (low, high))  # JdIn's limits: Next saves this as it is
     stated = (x.min_experience, x.max_experience)
     if (low, high) != stated:
         warnings.append("Check the experience range: it could not be confirmed from the JD text.")
@@ -136,7 +145,7 @@ def ground(x: Extracted, text: str) -> dict:
         warnings.append("The experience range is contradictory.")
 
     loc_quote, mode_quote = norm(x.location.quote), norm(x.work_mode.quote)
-    location = x.location.term.strip() if backed(x.location.term, x.location.quote, jd) and loc_quote else ""
+    location = x.location.term.strip()[:150] if backed(x.location.term, x.location.quote, jd) and loc_quote else ""
     pattern = MODES.get(x.work_mode.term)
     mode = x.work_mode.term if pattern and mode_quote in jd and re.search(pattern, mode_quote) else ""
 
@@ -145,9 +154,10 @@ def ground(x: Extracted, text: str) -> dict:
     if len(mandatory) > 8:
         warnings.append("More than 8 must-have skills: a search requiring all of them may find nobody.")
     return {
-        "title": title, "roleDomain": x.role_domain.strip()[:80], "mandatory": mandatory, "preferred": preferred,
+        "title": title, "roleDomain": x.role_domain.strip()[:80],
+        "summary": x.summary.strip()[:600], "domainNote": x.domain_note.strip()[:300], "mandatory": mandatory, "preferred": preferred,
         "suggested": suggested, "minExp": low, "maxExp": high, "location": location, "workMode": mode,
-        "certifications": certifications, "qualification": ", ".join(qualifications),
+        "certifications": certifications, "qualification": ", ".join(qualifications)[:500],
         "warnings": list(dict.fromkeys(warnings)), "evidence": evidence,
     }
 
@@ -188,6 +198,8 @@ class JdIn(BaseModel):
     fileName: str = Field("", max_length=100)
     jdText: str = Field("", max_length=MAX_TEXT)
     roleDomain: str = Field("", max_length=80)
+    summary: str = Field("", max_length=600)
+    domainNote: str = Field("", max_length=300)
     certifications: list[str] = Field([], max_length=50)
     qualification: str = Field("", max_length=500)
 
@@ -205,24 +217,25 @@ def _check(j: dict) -> None:
 
 def _out(j: dict, counted: dict | None = None) -> dict:
     hidden = ("_id", "tenant_id", "ref", "history", "updatedAt", "responsibilities")
-    return {**{k: v for k, v in j.items() if k not in hidden}, "id": j["ref"], "updatedAt": j["updatedAt"].isoformat(),
-            **(counted or {"evaluated": 0, "shortlisted": 0})}
+    out = {**{k: v for k, v in j.items() if k not in hidden}, "id": j["ref"], "updatedAt": j["updatedAt"].isoformat(),
+           **(counted or {"evaluated": 0, "shortlisted": 0, "stage": "Key skills"})}
+    if j["status"] == "Closed":
+        out["stage"] = "Closed"
+    out["workedBy"] = sorted(j.get("workedBy", {}).values())
+    if last := j.get("lastWorked"):
+        out["lastWorked"] = {**last, "at": last["at"].isoformat()}
+    return out
 
 
 async def _counted(j: dict) -> dict:
     return _out(j, (await matching.counts([j["ref"]])).get(j["ref"]))
 
 
-async def _jd(ref: str) -> dict:
-    j = await repo.find_one("jds", {"ref": ref})
-    if not j:
-        raise HTTPException(404, "Job description not found")
-    return j
-
-
 @router.get("")
 async def list_jds(q: str = "", status: str = "", p: PageParams = Depends()):
-    query: dict = {"status": status} if status else {}
+    query = access.own_filter()
+    if status:
+        query["status"] = {"$ne": "Closed"} if status == "open" else status
     words = [re.escape(w) for w in re.split(r"[,\s]+", q) if w]
     if words:
         query["$and"] = [{"$or": [{f: {"$regex": w, "$options": "i"}} for f in ("ref", "customer", "title")]} for w in words]
@@ -231,9 +244,48 @@ async def list_jds(q: str = "", status: str = "", p: PageParams = Depends()):
     return envelope([_out(j, found.get(j["ref"])) for j in rows], await repo.count("jds", query), p)
 
 
+@router.delete("", dependencies=[Depends(require_role(*MANAGERS))])
+async def clear_jds():
+    """Every JD of your own; teammates' stay. Resumes stay with you, marked as belonging to a deleted job; JD numbers are never reused."""
+    mine = access.own_filter()
+    refs = await repo.distinct("jds", "ref", mine)
+    await repo.update_many("resumes", {"jd": {"$in": refs}}, {"jdDeleted": True, "jdTitle": "JD deleted", "selected": False, **mine})
+    deleted = await repo.delete_many("jds", mine)
+    await audit("jd.clear", "jd", "all", {"count": deleted})
+    return {"deleted": deleted}
+
+
+async def _members() -> list[dict]:
+    active = await repo.find("memberships", {"status": "active"})
+    users = await repo.find("users", {"_id": {"$in": [m["user_id"] for m in active]}})
+    return sorted(({"id": u["_id"], "name": u.get("name") or u["email"]} for u in users), key=lambda u: u["name"].casefold())
+
+
+@router.get("/members", dependencies=[Depends(require_role(*MANAGERS))])
+async def members():
+    """Who a JD can be assigned to."""
+    return {"items": await _members()}
+
+
+class OwnerIn(BaseModel):
+    ownerId: str
+
+
+@router.post("/{ref}/owner", dependencies=[Depends(require_role(*MANAGERS))])
+async def set_owner(ref: str, body: OwnerIn):
+    j = await access.jd(ref)
+    owner = next((m for m in await _members() if m["id"] == body.ownerId), None)
+    if not owner:
+        raise HTTPException(422, "Pick an active member of your team")
+    await repo.update("jds", {"_id": j["_id"]}, {"ownerId": owner["id"], "recruiter": owner["name"]})
+    await audit("jd.owner", "jd", j["_id"], {"from": j.get("ownerId"), "to": owner["id"]})
+    await worked_on(ref)
+    return await _counted(await access.jd(ref))
+
+
 @router.get("/{ref}")
 async def get_jd(ref: str):
-    return await _counted(await _jd(ref))
+    return await _counted(await access.jd(ref))
 
 
 @router.post("", status_code=201)
@@ -241,15 +293,16 @@ async def create_jd(body: JdIn, who: Principal = Depends(get_principal)):
     j = body.model_dump()
     _check(j)
     jid = await new_id("jd")
-    j |= {"_id": jid, "ref": f"JD-{2000 + int(jid.rsplit('-jd', 1)[1])}", "version": 1, "recruiter": who.name, "updatedAt": now(), "history": []}
+    j |= {"_id": jid, "ref": f"JD-{2000 + int(jid.rsplit('-jd', 1)[1])}", "version": 1, "ownerId": who.user_id, "recruiter": who.name, "updatedAt": now(), "history": []}
     await repo.insert("jds", j)
     await audit("jd.create", "jd", jid)
-    return _out(j)
+    await worked_on(j["ref"])
+    return _out(await access.jd(j["ref"]))
 
 
 @router.put("/{ref}")
 async def update_jd(ref: str, body: JdIn):
-    old, new = await _jd(ref), body.model_dump()
+    old, new = await access.jd(ref), body.model_dump()
     _check(new)
     if new["jdText"] != old["jdText"]:
         new |= {"version": old["version"] + 1,
@@ -257,19 +310,21 @@ async def update_jd(ref: str, body: JdIn):
     new["updatedAt"] = now()
     await repo.update("jds", {"_id": old["_id"]}, new)
     await audit("jd.update", "jd", old["_id"])
+    await worked_on(ref)
     j = {**old, **new}
     if j["status"] == "Active" and old["status"] != "Active":
         await matching.run(j)  # resumes uploaded while the job was not active
-    return await _counted(j)
+    return await _counted(await access.jd(ref))
 
 
 @router.post("/{ref}/status")
 async def set_status(ref: str, body: StatusIn):
-    old = await _jd(ref)
+    old = await access.jd(ref)
     j = {**old, "status": body.status, "updatedAt": now()}
     _check(j)
     await repo.update("jds", {"_id": j["_id"]}, {"status": j["status"], "updatedAt": j["updatedAt"]})
     await audit("jd.status", "jd", j["_id"], {"status": body.status})
+    await worked_on(ref)
     if body.status == "Active" and old["status"] != "Active":
         await matching.run(j)
-    return await _counted(j)
+    return await _counted(await access.jd(ref))

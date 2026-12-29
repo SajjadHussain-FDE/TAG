@@ -1,10 +1,10 @@
-/** Step 6: the selected resumes, cleaned up and written into the company template. */
+/** Step 5: the selected resumes, cleaned up and written into the company template. */
 import { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Download } from 'lucide-react'
 import { toast } from 'sonner'
-import { buttonClass, Empty, PageHeader, Panel, Query, Status, TextLink } from '@/components/app/kit'
+import { buttonClass, Empty, JdPeople, PageHeader, Panel, Query, Status, TextLink } from '@/components/app/kit'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -32,27 +32,28 @@ export default function Format() {
     queryKey: ['formatted', jdId], queryFn: () => listFormatted(jdId), enabled: !sample,
     refetchInterval: (q) => (q.state.data?.items.some(busy) ? 2000 : false),
   })
-  const run = useMutation({ mutationFn: (again: boolean) => runFormatting(jdId, again), onSuccess: () => qc.invalidateQueries({ queryKey: ['formatted', jdId] }), onError: fail })
+  const run = useMutation({ mutationFn: (o: { again?: boolean; auto?: boolean }) => runFormatting(jdId, o), onSuccess: () => { qc.invalidateQueries({ queryKey: ['formatted', jdId] }); qc.invalidateQueries({ queryKey: ['jd', jdId] }) }, onError: fail })
   // once per visit, never tied to the results: a failed resume would otherwise start again for ever
   const started = useRef('')
   const { mutate } = run
   useEffect(() => {
     if (sample || started.current === jdId) return
     started.current = jdId
-    mutate(false)
+    mutate({ auto: true })
   }, [jdId, sample, mutate])
 
   const empty = <Empty text="No candidates are selected for this job yet."><Link to={`/matching/${jdId}`} className={buttonClass()}>Go to ranking</Link></Empty>
   return (
     <>
       <PageHeader title="Format & optimize" sub="The selected resumes in the Intelligenz IT format, without email or phone. Review the changes, then download." />
+      <JdPeople jdId={jdId} />
       {sample ? <Empty text="Sample JDs are view-only." /> : (
         <Query query={query} isEmpty={(d) => !d.items.length} empty={empty}>
           {(d) => (
             <Panel title={`${d.items.length} selected`}
               actions={<div className="flex flex-wrap gap-2">
-                {d.items.some((f) => f.status === 'Failed') && <Button variant="outline" disabled={run.isPending} onClick={() => run.mutate(false)}>Try failed again</Button>}
-                {d.items.some((f) => f.status === 'Done' && f.unpolished) && <Button variant="outline" disabled={run.isPending || d.items.some(busy)} onClick={() => run.mutate(true)}>Check again</Button>}
+                {d.items.some((f) => f.status === 'Failed') && <Button variant="outline" disabled={run.isPending} onClick={() => run.mutate({})}>Try failed again</Button>}
+                {d.items.some((f) => f.status === 'Done' && f.unpolished) && <Button variant="outline" disabled={run.isPending || d.items.some(busy)} onClick={() => run.mutate({ again: true })}>Check again</Button>}
                 <Button disabled={!d.items.some((f) => f.status === 'Done')} onClick={() => save(profileZip(jdId), `${jdId}_profiles.zip`)}>
                   <Download /> Download all ({d.items.filter((f) => f.status === 'Done').length} of {d.items.length})
                 </Button>
@@ -72,6 +73,7 @@ export default function Format() {
                   </li>
                 ))}
               </ul>
+              <Link to={`/tracker/${jdId}`} className={buttonClass({ className: 'self-end' })}>Next: email tracker</Link>
             </Panel>
           )}
         </Query>
@@ -92,7 +94,7 @@ function Review({ jdId, item }: { jdId: string; item: Formatted }) {
   const lines = (p: ProfilePreview) => p.sections.flatMap((s) => s.blocks)
   const undo = useMutation({
     mutationFn: (ids: number[]) => undoFormatting(jdId, item.candidateId, ids),
-    onSuccess: () => Promise.all([qc.invalidateQueries({ queryKey: key }), qc.invalidateQueries({ queryKey: ['formatted', jdId] })]),
+    onSuccess: () => Promise.all([qc.invalidateQueries({ queryKey: key }), qc.invalidateQueries({ queryKey: ['formatted', jdId] }), qc.invalidateQueries({ queryKey: ['jd', jdId] })]),
     onError: fail,
   })
   return (

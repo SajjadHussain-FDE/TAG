@@ -68,7 +68,7 @@ export default function Login() {
             </div>
             {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
             <Button type="submit" disabled={busy || !email || !password}>Sign in</Button>
-            <p className="text-xs text-muted-foreground">Accounts are created by your company's admin. Use the invite link you were sent.</p>
+            <p className="text-xs text-muted-foreground">Accounts are created by your company's Manager. Use the invite link you were sent.</p>
           </form>
         )}
       </Card>

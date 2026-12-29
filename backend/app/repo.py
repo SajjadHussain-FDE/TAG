@@ -107,6 +107,10 @@ async def delete(coll: str, q: dict) -> int:
     return (await get_db()[coll].delete_one(_q(coll, q))).deleted_count
 
 
+async def delete_many(coll: str, q: dict) -> int:
+    return (await get_db()[coll].delete_many(_q(coll, q))).deleted_count
+
+
 # ---------- files (GridFS). The tenant is stamped into each file's metadata and re-checked on every read/delete ----------
 
 def _file_oid(file_id: str | None) -> ObjectId | None:

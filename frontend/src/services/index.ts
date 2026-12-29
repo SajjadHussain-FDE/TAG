@@ -6,7 +6,7 @@ import { api, ApiError, PAGE_SIZE, type Page } from '@/lib/api'
 import { CANDIDATES, CUSTOMERS, JDS } from './mock/data'
 import { read, write, type Db } from './mock/store'
 import type {
-  Candidate, CandidateSource, Dashboard, DashboardQuery, Decision, DocumentView, Jd, JdInput, JdStatus, Match, MatchQuery,
+  Candidate, TrackerField, CandidateSource, Dashboard, DashboardQuery, Decision, DocumentView, Jd, JdInput, JdStatus, Match,
   PdfOptions, RankedMatch, RankingState, Resolution, Resume, ResumeText, ResumeView, SubmissionView, UploadResult,
 } from './types'
 
@@ -37,26 +37,25 @@ export function fileError(f: { name: string; size: number }): string {
 export async function getDashboard(q: DashboardQuery = {}) {
   const { items } = await api.jds({ limit: 100 }) // shortcut: recent activity covers the newest 100 JDs; aggregate on the server when that is too few
   await remember(items)
-  return read((d): Dashboard => {
+  return read((): Dashboard => {
     const since = q.days ? Date.now() - q.days * 86_400_000 : 0
-    const real = d.jds.filter((j) => !j.sample)
+    const real = items // not the cache: it may still hold JDs someone else has cleared
     const activity = real
-      .filter((j) => (!q.customer || j.customer === q.customer) && (!q.recruiter || j.recruiter === q.recruiter) &&
-        (!q.status || j.status === q.status) && Date.parse(j.updatedAt) >= since)
+      .filter((j) => (!q.customer || j.customer === q.customer) &&
+        (!q.status || j.stage === q.status) && Date.parse(j.updatedAt) >= since)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .map((j) => ({ jdId: j.id, title: j.title, evaluated: j.evaluated, shortlisted: j.shortlisted, updatedAt: j.updatedAt, status: j.status }))
+      .map((j) => ({ jdId: j.id, title: j.title, evaluated: j.evaluated, shortlisted: j.shortlisted, updatedAt: j.updatedAt, status: j.stage ?? j.status }))
     return {
       kpis: { activeJds: 24, resumesProcessed: 1284, above85: 146, pendingApprovals: 18 }, // wireframe totals, not the seeded rows
       distribution: [{ band: '>85%', count: 146 }, { band: '70–85%', count: 312 }, { band: '50–69%', count: 405 }, { band: '<50%', count: 421 }],
       queue: [
-        { label: 'Review 6 new JDs', to: '/jds?status=Draft' },
+        { label: 'Review 6 new JDs', to: '/jds?status=open' },
         { label: 'Verify 12 profiles', to: '/resumes' },
         { label: 'Submit 4 resumes', to: '/optimization' },
         { label: 'Resolve 3 alerts', to: '/matching/JD-1042/RES-10001/validation' },
       ],
       activity,
       customers: [...new Set([...CUSTOMERS, ...real.map((j) => j.customer)])],
-      recruiters: [...new Set(real.map((j) => j.recruiter))],
     }
   })
 }
@@ -90,6 +89,17 @@ export const readJdFile = (file: File) => api.readJdFile(file)
 export const saveJd = (input: JdInput, id?: string) => one(id ? api.updateJd(id, input) : api.createJd(input))
 
 export const setJdStatus = (id: string, status: JdStatus) => one(api.setJdStatus(id, status))
+export const listJdMembers = async () => (await api.jdMembers()).items
+export const getTeamBoard = () => api.teamBoard()
+export const setJdOwner = (id: string, ownerId: string) => one(api.setJdOwner(id, ownerId))
+export async function clearJds() {
+  const done = await api.clearJds()
+  await write((d) => {
+    d.matches = d.matches.filter((m) => isSampleJd(m.jdId))
+    d.jds = d.jds.filter((j) => j.sample)
+  })
+  return done
+}
 
 // ---------- candidates ----------
 /** Uploaded resumes are copied into the mock store, like JDs, for the screens that are still mock. */
@@ -115,7 +125,7 @@ export async function listCandidates(o: { jd?: string; status?: string; skip?: n
 
 export async function getCandidate(id: string) {
   const fresh = isSample(id) ? undefined : await keepOne(api.resume(id))
-  const jd = fresh?.jdId
+  const jd = fresh?.jdDeleted ? undefined : fresh?.jdId // nothing to rank against any more
   if (jd) {
     // the result lives on the server; without this the profile says "not ranked" until the Matching screen is opened
     await getJd(jd)
@@ -127,7 +137,7 @@ export async function getCandidate(id: string) {
   }
   return read((d) => ({
     candidate: fresh ?? need(d.candidates.find((c) => c.id === id), id),
-    matches: d.matches.filter((m) => m.candidateId === id).map((m) => ({ ...m, jd: need(d.jds.find((j) => j.id === m.jdId), m.jdId) })),
+    matches: d.matches.filter((m) => m.candidateId === id && !(fresh?.jdDeleted && m.jdId === fresh.jdId)).map((m) => ({ ...m, jd: need(d.jds.find((j) => j.id === m.jdId), m.jdId) })),
   }))
 }
 
@@ -158,14 +168,15 @@ export const resumeFile = (id: string) => api.resumeFile(id)
 const ranked = (d: Db, m: Match): RankedMatch => ({ ...m, candidate: need(d.candidates.find((c) => c.id === m.candidateId), m.candidateId) })
 export const isSampleJd = (id: string) => JDS.some((j) => j.id === id)
 export const selectCandidates = (jdId: string, ids: string[], selected: boolean) => api.selectMatches(jdId, ids, selected)
+export const listTracker = (jdId: string) => api.tracker(jdId)
+export const saveTracker = (jdId: string, id: string, cells: Partial<Record<TrackerField, string>>) => api.saveTracker(jdId, id, cells)
 export const listFormatted = (jdId: string) => api.formatted(jdId)
-export const runFormatting = (jdId: string, again = false) => api.runFormat(jdId, again)
+export const runFormatting = (jdId: string, o?: { again?: boolean; auto?: boolean }) => api.runFormat(jdId, o)
 export const profileZip = (jdId: string) => api.profileZip(jdId)
 export const getProfile = (jdId: string, id: string) => api.profile(jdId, id)
 export const undoFormatting = (jdId: string, id: string, undo: number[]) => api.undoFormat(jdId, id, undo)
 export const profileFile = (jdId: string, id: string) => api.profileFile(jdId, id)
 
-const GROUP = { Pass: 0, Partial: 1, Fail: 2 }
 const NOTHING_RUNNING: RankingState = { pending: 0, failed: [], unranked: 0, stale: 0 }
 
 /** Real results are copied into the mock store, for the screens that are still mock (validation, optimization, approvals). */
@@ -179,7 +190,7 @@ const keepMatches = (rows: RankedMatch[], replaces: (m: Match) => boolean) =>
     }
   })
 
-export const listMatches = async (jdId: string, q: MatchQuery = {}) => {
+export const listMatches = async (jdId: string) => {
   const jd = await getJd(jdId)
   let all: RankedMatch[], state = NOTHING_RUNNING
   if (isSampleJd(jdId)) {
@@ -190,20 +201,16 @@ export const listMatches = async (jdId: string, q: MatchQuery = {}) => {
     all = items
     state = rest
   }
-  const inBand = (s: number) => !q.band || (q.band === '85' ? s > 85 : q.band === '70' ? s >= 70 && s <= 85 : q.band === '50' ? s >= 50 && s < 70 : s < 50)
-  const items = all
-    .filter((m) => inBand(m.score) && (!q.mandatoryOnly || m.mandatory === 'Pass') && (!q.location || m.candidate.location === q.location) &&
-      m.candidate.experience >= (q.minExp ?? 0))
-    // by score: everyone with all must-haves first, then partial, then fail
-    .sort((a, b) => (q.sort === 'experience' ? b.candidate.experience - a.candidate.experience : GROUP[a.mandatory] - GROUP[b.mandatory] || b.score - a.score))
-  return { jd, items, scored: all.length, locations: [...new Set(all.map((m) => m.candidate.location).filter(Boolean))], ...state }
+  return { jd, items: all, scored: all.length, locations: [...new Set(all.map((m) => m.candidate.location).filter(Boolean))], ...state }
 }
 
-/** Choices for the JD selector. `current` is always included, whatever its status. */
+/** The jobs that can be ranked. `current` is always included, whatever its status. */
 export const listScoredJds = async (current: string) => {
-  await remember((await api.jds({ status: 'Active', limit: 100 })).items)
+  const { items } = await api.jds({ limit: 100 })
+  await remember(items)
+  const own = new Set(items.map((j) => j.id)) // the cache may also hold a teammate's job a Manager opened
   if (current) await getJd(current).catch((e) => { if (!(e instanceof ApiError && e.status === 404)) throw e })
-  return read((d) => d.jds.filter((j) => j.id === current || j.status === 'Active' || d.matches.some((m) => m.jdId === j.id)))
+  return read((d) => d.jds.filter((j) => j.id === current || ((own.has(j.id) || j.sample) && (j.status === 'Active' || d.matches.some((m) => m.jdId === j.id)))))
 }
 
 export const getMatch = async (jdId: string, candidateId: string) => {

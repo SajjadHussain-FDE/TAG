@@ -11,10 +11,9 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { api, PAGE_SIZE, ROLES, type Member, type Role } from '@/lib/api'
+import { api, PAGE_SIZE, roleLabel, ROLES, type Member, type Role } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 
-const roleLabel = (r: Role) => ROLES.find((x) => x.value === r)?.label ?? r
 const tone = { active: 'bg-green-100 text-green-700', invited: 'bg-amber-100 text-amber-700', deactivated: 'bg-slate-200 text-slate-600' } as const
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '—')
 
@@ -58,7 +57,7 @@ export default function Team() {
               <TableRow key={m.id}>
                 <TableCell className="font-medium">{m.name}<div className="text-xs font-normal text-muted-foreground">{m.email}{m.user_id === me?.user.id && ' (you)'}</div></TableCell>
                 <TableCell>
-                  <Select value={m.role} onValueChange={(v) => v && setRole.mutate({ id: m.id, role: v as Role })}>
+                  <Select value={m.role === 'manager' ? 'tenant_admin' : m.role} onValueChange={(v) => v && setRole.mutate({ id: m.id, role: v as Role })}>
                     <SelectTrigger className="w-40" aria-label={`Role for ${m.email}`}><SelectValue>{roleLabel(m.role)}</SelectValue></SelectTrigger>
                     <SelectContent>{ROLES.map((r) => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}</SelectContent>
                   </Select>
